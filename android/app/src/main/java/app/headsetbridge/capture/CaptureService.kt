@@ -16,7 +16,11 @@ import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.util.Log
 import android.os.PowerManager
 import android.os.Process
 import app.headsetbridge.MainActivity
@@ -37,6 +41,7 @@ class CaptureService : Service() {
         private const val ACTION_STOP = "app.headsetbridge.STOP"
         private const val EXTRA_RESULT = "projection"
         private const val SAMPLE_RATE = 48000
+        private const val TAG = "HbCapture"
 
         fun start(context: Context, projectionData: Intent) {
             context.startForegroundService(Intent(context, CaptureService::class.java).putExtra(EXTRA_RESULT, projectionData))
@@ -48,6 +53,7 @@ class CaptureService : Service() {
     }
 
     @Volatile private var running = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var worker: Thread? = null
     private var projection: MediaProjection? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -61,8 +67,12 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        val data = intent?.getParcelableExtra(EXTRA_RESULT, Intent::class.java)
-        if (data == null || running) return START_NOT_STICKY
+        if (running) return START_NOT_STICKY
+        val data = projectionData(intent)
+        if (data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val mp = getSystemService(MediaProjectionManager::class.java).getMediaProjection(android.app.Activity.RESULT_OK, data)
         if (mp == null) {
             stopSelf()
@@ -79,11 +89,57 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    @SuppressLint("MissingPermission")
+    private fun projectionData(intent: Intent?): Intent? = when {
+        intent == null -> null
+        Build.VERSION.SDK_INT >= 33 -> intent.getParcelableExtra(EXTRA_RESULT, Intent::class.java)
+        else -> @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT)
+    }
+
     private fun captureLoop(mp: MediaProjection) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val frames = CoreBridge.framesPerBuffer()
         val bytes = frames * 4
+        val buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val handle = CoreBridge.handle()
+        while (running) {
+            val record = try {
+                openRecord(mp, bytes).also { it.startRecording() }
+            } catch (e: Exception) {
+                // Permission revoked, projection gone, or audio server busy: nothing to capture.
+                Log.e(TAG, "cannot start capture", e)
+                break
+            }
+            try {
+                val err = readUntilError(record, buf, bytes, frames, handle)
+                if (err != AudioRecord.ERROR_DEAD_OBJECT) break
+                // The audio server restarted: reopen after a short pause.
+                Thread.sleep(200)
+            } finally {
+                runCatching { record.stop() }
+                record.release()
+            }
+        }
+        if (running) mainHandler.post { stopSelf() }
+    }
+
+    /** Reads frames until stopped (returns 0) or AudioRecord fails (returns its error code). */
+    private fun readUntilError(record: AudioRecord, buf: ByteBuffer, bytes: Int, frames: Int, handle: Long): Int {
+        while (running) {
+            buf.clear()
+            var read = 0
+            while (read < bytes && running) {
+                buf.position(read)
+                val n = record.read(buf, bytes - read, AudioRecord.READ_BLOCKING)
+                if (n < 0) return n
+                read += n
+            }
+            if (read == bytes) NativeAudio.pushPcm(handle, buf, frames)
+        }
+        return 0
+    }
+
+    @SuppressLint("MissingPermission") // checked by MainActivity before consent; failures are caught
+    private fun openRecord(mp: MediaProjection, bytes: Int): AudioRecord {
         val config = AudioPlaybackCaptureConfiguration.Builder(mp)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -97,25 +153,7 @@ class CaptureService : Service() {
             .setBufferSizeInBytes(maxOf(bytes * 4, AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)))
             .setAudioPlaybackCaptureConfig(config)
             .build()
-        val buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val handle = CoreBridge.handle()
-        record.startRecording()
-        try {
-            while (running) {
-                buf.clear()
-                var read = 0
-                while (read < bytes && running) {
-                    buf.position(read)
-                    val n = record.read(buf, bytes - read, AudioRecord.READ_BLOCKING)
-                    if (n <= 0) break
-                    read += n
-                }
-                if (read == bytes) NativeAudio.pushPcm(handle, buf, frames)
-            }
-        } finally {
-            record.stop()
-            record.release()
-        }
+        return record
     }
 
     private fun acquireLocks() {
