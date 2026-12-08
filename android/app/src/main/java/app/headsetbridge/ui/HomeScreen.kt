@@ -247,9 +247,9 @@ private fun PcSoundCard(pcName: String) {
                 MediaButton(R.drawable.ic_skip_next, "Next") { CoreBridge.pcMedia(MediaCmd.NEXT) }
             }
             PcSeekBar(n.playing)
-            PcVolumeRow()
             }
         }
+        PcVolumeRow()
     }
 }
 
@@ -674,8 +674,8 @@ private fun PcVolumeRow() {
     val (level, muted) = v ?: return
     var dragging by remember { mutableStateOf<Float?>(null) }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_computer), "PC volume", tint = Hb.Muted, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Text("PC volume", style = MaterialTheme.typography.bodyMedium, color = Hb.Muted)
+        Spacer(Modifier.width(12.dp))
         androidx.compose.material3.Slider(
             value = dragging ?: level,
             onValueChange = { dragging = it; CoreBridge.setPcVolume(it) },
