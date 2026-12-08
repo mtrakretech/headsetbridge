@@ -54,6 +54,15 @@ impl<'de> Deserialize<'de> for Fingerprint {
     }
 }
 
+/// Code shown on both screens during pairing. It covers both certificates, so a
+/// man-in-the-middle (different certs on each leg) produces mismatched codes.
+pub fn pairing_code(server: &Fingerprint, client: &Fingerprint) -> String {
+    let mut both = [0u8; 64];
+    both[..32].copy_from_slice(&server.0);
+    both[32..].copy_from_slice(&client.0);
+    Fingerprint::of(&both).short_code()
+}
+
 #[derive(Clone)]
 pub struct DeviceIdentity {
     cert_der: Vec<u8>,
@@ -145,6 +154,17 @@ mod tests {
         assert_eq!(c.len(), 6);
         assert!(c.chars().all(|ch| ch.is_ascii_digit()));
         assert_eq!(Fingerprint([0u8; 32]).short_code(), "000000");
+    }
+
+    #[test]
+    fn pairing_code_binds_both_devices() {
+        let a = Fingerprint([1; 32]);
+        let b = Fingerprint([2; 32]);
+        let c = Fingerprint([3; 32]);
+        assert_eq!(pairing_code(&a, &b), pairing_code(&a, &b));
+        assert_ne!(pairing_code(&a, &b), pairing_code(&a, &c));
+        assert_ne!(pairing_code(&a, &b), pairing_code(&c, &b));
+        assert_eq!(pairing_code(&a, &b).len(), 6);
     }
 
     #[test]

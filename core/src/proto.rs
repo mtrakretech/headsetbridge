@@ -66,6 +66,8 @@ pub enum DeviceKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlMsg {
     Hello { protocol: u16, device_name: String, device_kind: DeviceKind },
+    /// PC → phone: the phone is paired and may stream.
+    Welcome { device_name: String },
     StreamStart { config: AudioConfig },
     StreamStop,
     Ping { t_us: u64 },
@@ -133,6 +135,7 @@ mod tests {
         vec![
             ControlMsg::Hello { protocol: PROTOCOL_VERSION, device_name: "POCO X4 GT".into(), device_kind: DeviceKind::Phone },
             ControlMsg::StreamStart { config: cfg },
+            ControlMsg::Welcome { device_name: "Test PC".into() },
             ControlMsg::StreamStop,
             ControlMsg::Ping { t_us: 5 },
             ControlMsg::Pong { t_us: 6 },

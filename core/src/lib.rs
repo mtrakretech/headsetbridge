@@ -2,5 +2,6 @@
 pub mod audio;
 pub mod identity;
 pub mod proto;
+pub mod session;
 pub mod transport;
 pub mod trust;
