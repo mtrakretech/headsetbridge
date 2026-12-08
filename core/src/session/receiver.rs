@@ -3,7 +3,8 @@
 use super::{CLOSE_PAIRING_ENDED, CLOSE_PROTOCOL, CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
 use crate::audio::AudioConfig;
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
-use crate::proto::{AudioPacket, ControlMsg, PROTOCOL_VERSION, read_frame, write_frame};
+use crate::proto::{AudioPacket, ControlMsg, MediaCmd, PROTOCOL_VERSION, read_frame, write_frame};
+use bytes::Bytes;
 use crate::transport::{peer_fingerprint, server_config};
 use crate::trust::TrustStore;
 use std::collections::HashMap;
@@ -41,6 +42,16 @@ pub enum ReceiverEvent {
     RemoteVolume { fp: Fingerprint, volume: f32 },
     /// The phone muted or unmuted itself on this PC.
     RemoteMute { fp: Fingerprint, muted: bool },
+    /// A phone notification (or incoming call when `call`).
+    Notify { fp: Fingerprint, id: String, app: String, title: String, text: String, call: bool },
+    NotifyRemoved { fp: Fingerprint, id: String },
+    /// What the phone's media player is showing.
+    NowPlaying { fp: Fingerprint, app: String, title: String, artist: String, playing: bool },
+    /// The phone pressed a media button for the PC's player.
+    MediaCommand { fp: Fingerprint, cmd: MediaCmd },
+    Battery { fp: Fingerprint, percent: u8, charging: bool },
+    /// The phone wants (or no longer wants) the PC's sound.
+    RequestPcAudio { fp: Fingerprint, on: bool },
 }
 
 struct Inner {
@@ -50,7 +61,14 @@ struct Inner {
     pending: Mutex<HashMap<Fingerprint, Pending>>,
     events: mpsc::Sender<ReceiverEvent>,
     /// Outgoing control messages per live connection: id → (phone, queue).
-    outbox: Mutex<HashMap<u64, (Fingerprint, mpsc::UnboundedSender<ControlMsg>)>>,
+    outbox: Mutex<HashMap<u64, Outlet>>,
+}
+
+/// Ways to reach one live connection.
+struct Outlet {
+    fp: Fingerprint,
+    ctrl: mpsc::UnboundedSender<ControlMsg>,
+    conn: quinn::Connection,
 }
 
 pub struct ReceiverServer {
@@ -104,16 +122,26 @@ impl ReceiverServer {
 
     /// Sends a control message to every connected phone.
     pub fn broadcast(&self, m: ControlMsg) {
-        for (_, tx) in self.inner.outbox.lock().unwrap().values() {
-            let _ = tx.send(m.clone());
+        for o in self.inner.outbox.lock().unwrap().values() {
+            let _ = o.ctrl.send(m.clone());
         }
     }
 
     /// Sends a control message to every connection of one phone.
     pub fn send_to(&self, fp: Fingerprint, m: ControlMsg) {
-        for (f, tx) in self.inner.outbox.lock().unwrap().values() {
-            if *f == fp {
-                let _ = tx.send(m.clone());
+        for o in self.inner.outbox.lock().unwrap().values() {
+            if o.fp == fp {
+                let _ = o.ctrl.send(m.clone());
+            }
+        }
+    }
+
+    /// Sends one audio datagram to every connection of one phone (PC → phone audio).
+    /// Never blocks; QUIC drops the oldest queued datagram when its buffer is full.
+    pub fn send_datagram(&self, fp: Fingerprint, pkt: Bytes) {
+        for o in self.inner.outbox.lock().unwrap().values() {
+            if o.fp == fp {
+                let _ = o.conn.send_datagram(pkt.clone());
             }
         }
     }
@@ -176,7 +204,7 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     let mut stream_id = 0u64;
     let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ControlMsg>();
-    inner.outbox.lock().unwrap().insert(conn_id, (fp, out_tx));
+    inner.outbox.lock().unwrap().insert(conn_id, Outlet { fp, ctrl: out_tx, conn: conn.clone() });
     loop {
         tokio::select! {
             m = ctrl_rx.recv() => match m {
@@ -203,6 +231,24 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::RemoteMute { muted }) => {
                     let _ = inner.events.send(ReceiverEvent::RemoteMute { fp, muted }).await;
+                }
+                Some(ControlMsg::Notify { id, app, title, text, call }) => {
+                    let _ = inner.events.send(ReceiverEvent::Notify { fp, id, app, title, text, call }).await;
+                }
+                Some(ControlMsg::NotifyRemoved { id }) => {
+                    let _ = inner.events.send(ReceiverEvent::NotifyRemoved { fp, id }).await;
+                }
+                Some(ControlMsg::NowPlaying { app, title, artist, playing }) => {
+                    let _ = inner.events.send(ReceiverEvent::NowPlaying { fp, app, title, artist, playing }).await;
+                }
+                Some(ControlMsg::MediaCommand { cmd }) => {
+                    let _ = inner.events.send(ReceiverEvent::MediaCommand { fp, cmd }).await;
+                }
+                Some(ControlMsg::Battery { percent, charging }) => {
+                    let _ = inner.events.send(ReceiverEvent::Battery { fp, percent: percent.min(100), charging }).await;
+                }
+                Some(ControlMsg::RequestPcAudio { on }) => {
+                    let _ = inner.events.send(ReceiverEvent::RequestPcAudio { fp, on }).await;
                 }
                 Some(_) => {}
                 None => break,

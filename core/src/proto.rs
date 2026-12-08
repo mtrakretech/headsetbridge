@@ -63,6 +63,14 @@ pub enum DeviceKind {
     Pc,
 }
 
+/// Media buttons, sent either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaCmd {
+    PlayPause,
+    Next,
+    Previous,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlMsg {
     Hello { protocol: u16, device_name: String, device_kind: DeviceKind },
@@ -79,6 +87,22 @@ pub enum ControlMsg {
     RemoteMute { muted: bool },
     /// PC → phone: the PC's own media started/stopped (for two-way auto-pause).
     PcAudio { playing: bool },
+    /// Phone → PC: a notification was posted or updated. `call` marks an incoming call.
+    Notify { id: String, app: String, title: String, text: String, call: bool },
+    /// Phone → PC: the notification `id` went away (read, dismissed, call answered).
+    NotifyRemoved { id: String },
+    /// Either way: what the sender's media player shows.
+    NowPlaying { app: String, title: String, artist: String, playing: bool },
+    /// Either way: press a media button on the other side's player.
+    MediaCommand { cmd: MediaCmd },
+    /// Phone → PC: battery state.
+    Battery { percent: u8, charging: bool },
+    /// Phone → PC: start (`true`) or stop sending the PC's sound to this phone.
+    RequestPcAudio { on: bool },
+    /// PC → phone: PC audio datagrams follow, in this format.
+    PcStreamStart { config: AudioConfig },
+    /// PC → phone: PC audio stopped.
+    PcStreamStop,
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.

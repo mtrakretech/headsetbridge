@@ -59,6 +59,33 @@ impl From<CoreState> for ConnState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaCmd {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl From<MediaCmd> for hb_core::proto::MediaCmd {
+    fn from(c: MediaCmd) -> Self {
+        match c {
+            MediaCmd::PlayPause => Self::PlayPause,
+            MediaCmd::Next => Self::Next,
+            MediaCmd::Previous => Self::Previous,
+        }
+    }
+}
+
+impl From<hb_core::proto::MediaCmd> for MediaCmd {
+    fn from(c: hb_core::proto::MediaCmd) -> Self {
+        match c {
+            hb_core::proto::MediaCmd::PlayPause => Self::PlayPause,
+            hb_core::proto::MediaCmd::Next => Self::Next,
+            hb_core::proto::MediaCmd::Previous => Self::Previous,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, uniffi::Record)]
 pub struct SenderStats {
     pub rtt_ms: f32,
@@ -72,6 +99,12 @@ pub trait HbListener: Send + Sync {
     fn on_state_changed(&self, state: ConnState);
     /// The PC's own media started (`true`) or stopped playing.
     fn on_pc_audio(&self, playing: bool);
+    /// The PC pressed a media button for the phone's player.
+    fn on_media_command(&self, cmd: MediaCmd);
+    /// The PC started (`true`) or stopped sending its sound; pull it with `NativeAudio.pullPcm`.
+    fn on_pc_stream(&self, active: bool);
+    /// What the PC's media player shows.
+    fn on_pc_now_playing(&self, app: String, title: String, artist: String, playing: bool);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -83,6 +116,7 @@ pub struct HbSender {
     device_name: String,
     sup: Mutex<Option<SenderSupervisor>>,
     scratch: Mutex<Vec<i16>>,
+    play_scratch: Mutex<Vec<i16>>,
     /// Peak of the last captured frame, 0.0–1.0, as f32 bits.
     level: std::sync::atomic::AtomicU32,
     listener: Arc<Mutex<Option<Arc<dyn HbListener>>>>,
@@ -100,6 +134,7 @@ impl HbSender {
             device_name,
             sup: Mutex::new(None),
             scratch: Mutex::new(Vec::with_capacity(960)),
+            play_scratch: Mutex::new(Vec::with_capacity(3840)),
             level: std::sync::atomic::AtomicU32::new(0),
             listener: Arc::new(Mutex::new(None)),
         }))
@@ -118,6 +153,22 @@ impl HbSender {
         let _guard = self.rt.enter();
         let sup = SenderSupervisor::spawn(addr, self.id.clone(), pin, self.device_name.clone());
         let mut states = sup.subscribe();
+        if let Some(mut inbox) = sup.take_inbox() {
+            let l = self.listener.clone();
+            self.rt.spawn(async move {
+                use hb_core::proto::ControlMsg as M;
+                while let Some(m) = inbox.recv().await {
+                    let Some(l) = l.lock().unwrap().clone() else { continue };
+                    match m {
+                        M::MediaCommand { cmd } => l.on_media_command(cmd.into()),
+                        M::PcStreamStart { .. } => l.on_pc_stream(true),
+                        M::PcStreamStop => l.on_pc_stream(false),
+                        M::NowPlaying { app, title, artist, playing } => l.on_pc_now_playing(app, title, artist, playing),
+                        _ => {}
+                    }
+                }
+            });
+        }
         let mut pc_audio = sup.pc_audio();
         let pc_listener = self.listener.clone();
         self.rt.spawn(async move {
@@ -172,6 +223,36 @@ impl HbSender {
         }
     }
 
+    /// Forwards a phone notification (or an incoming call when `call`) to the PC.
+    pub fn notify(&self, id: String, app: String, title: String, text: String, call: bool) {
+        self.control(hb_core::proto::ControlMsg::Notify { id, app: clip(app, 80), title: clip(title, 200), text: clip(text, 1000), call });
+    }
+
+    /// The notification `id` went away.
+    pub fn notify_removed(&self, id: String) {
+        self.control(hb_core::proto::ControlMsg::NotifyRemoved { id });
+    }
+
+    /// What the phone's media player shows; remembered across reconnects.
+    pub fn now_playing(&self, app: String, title: String, artist: String, playing: bool) {
+        self.sticky(hb_core::proto::ControlMsg::NowPlaying { app: clip(app, 80), title: clip(title, 200), artist: clip(artist, 200), playing });
+    }
+
+    /// Battery state; remembered across reconnects.
+    pub fn battery(&self, percent: u8, charging: bool) {
+        self.sticky(hb_core::proto::ControlMsg::Battery { percent, charging });
+    }
+
+    /// Ask the PC to send (or stop sending) its sound to this phone; kept across reconnects.
+    pub fn request_pc_audio(&self, on: bool) {
+        self.sticky(hb_core::proto::ControlMsg::RequestPcAudio { on });
+    }
+
+    /// Press a media button on the PC's player.
+    pub fn media_command(&self, cmd: MediaCmd) {
+        self.control(hb_core::proto::ControlMsg::MediaCommand { cmd: cmd.into() });
+    }
+
     /// Peak level of the most recent captured frame, 0.0–1.0 (for a meter).
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(std::sync::atomic::Ordering::Relaxed))
@@ -217,7 +298,40 @@ impl HbSender {
     }
 }
 
+/// Cuts a string to at most `max` characters (keeps control frames small).
+fn clip(s: String, max: usize) -> String {
+    if s.chars().count() <= max { s } else { s.chars().take(max).collect() }
+}
+
 impl HbSender {
+    fn control(&self, m: hb_core::proto::ControlMsg) {
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.send_control(m);
+        }
+    }
+
+    fn sticky(&self, m: hb_core::proto::ControlMsg) {
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.send_sticky(m);
+        }
+    }
+
+    /// Fills `out` with PC audio as interleaved PCM16 LE bytes (silence when none).
+    /// Returns true if any of it is real audio. Used by the JNI hot path.
+    pub fn pull_pcm_le(&self, out: &mut [u8]) -> bool {
+        let mut pcm = self.play_scratch.lock().unwrap();
+        pcm.clear();
+        pcm.resize(out.len() / 2, 0);
+        let real = match self.sup.lock().unwrap().as_ref() {
+            Some(s) => s.pull_pc_audio(&mut pcm),
+            None => false,
+        };
+        for (o, v) in out.chunks_exact_mut(2).zip(pcm.iter()) {
+            o.copy_from_slice(&v.to_le_bytes());
+        }
+        real
+    }
+
     /// Interleaved PCM16 little-endian bytes → one frame into the stream. Used by the JNI
     /// hot path; reuses a scratch buffer so no allocation happens per call.
     pub fn push_pcm_le(&self, bytes: &[u8]) {
@@ -235,5 +349,27 @@ impl HbSender {
 impl Drop for HbSender {
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pull_without_pc_gives_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = HbSender::new(dir.path().to_string_lossy().into(), "t".into()).unwrap();
+        let mut buf = vec![0x55u8; 1920];
+        assert!(!s.pull_pcm_le(&mut buf));
+        assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn media_cmd_maps_both_ways() {
+        for c in [MediaCmd::PlayPause, MediaCmd::Next, MediaCmd::Previous] {
+            let core: hb_core::proto::MediaCmd = c.into();
+            assert_eq!(MediaCmd::from(core), c);
+        }
     }
 }

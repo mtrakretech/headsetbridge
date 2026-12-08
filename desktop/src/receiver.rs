@@ -209,6 +209,8 @@ async fn run(
                         set_volume(fp, None, Some(muted), &mut settings, &pipelines, &state);
                         let _ = settings.save(&settings_path);
                     }
+                    // Phase 3 Task 2 routes these.
+                    _ => {}
                 }
                 repaint();
             }

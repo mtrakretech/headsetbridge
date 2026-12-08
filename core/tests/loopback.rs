@@ -295,3 +295,110 @@ async fn pc_audio_reaches_phone() {
     timeout(Duration::from_secs(3), rx.changed()).await.expect("no PcAudio").unwrap();
     assert!(*rx.borrow());
 }
+
+/// Phase 3 Task 1: phone notifications, now-playing and battery reach the PC.
+#[tokio::test]
+async fn notify_now_playing_battery_reach_pc() {
+    use hb_core::proto::ControlMsg;
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let s = pair(&mut pc, &phone).await;
+    s.send_control(ControlMsg::Notify { id: "k1".into(), app: "Chat".into(), title: "Ana".into(), text: "hi".into(), call: false }).unwrap();
+    s.send_control(ControlMsg::NotifyRemoved { id: "k1".into() }).unwrap();
+    s.send_control(ControlMsg::NowPlaying { app: "Music".into(), title: "Song".into(), artist: "Band".into(), playing: true }).unwrap();
+    s.send_control(ControlMsg::Battery { percent: 81, charging: true }).unwrap();
+    match next_event(&mut pc).await {
+        ReceiverEvent::Notify { fp, id, app, title, text, call } => {
+            assert_eq!(fp, phone.fingerprint());
+            assert_eq!((id.as_str(), app.as_str(), title.as_str(), text.as_str(), call), ("k1", "Chat", "Ana", "hi", false));
+        }
+        e => panic!("expected Notify, got {e:?}"),
+    }
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::NotifyRemoved { id, .. } if id == "k1"));
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::NowPlaying { playing: true, title, .. } if title == "Song"));
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::Battery { percent: 81, charging: true, .. }));
+}
+
+/// Phase 3 Task 1: media buttons travel both ways.
+#[tokio::test]
+async fn media_command_both_ways() {
+    use hb_core::proto::{ControlMsg, MediaCmd};
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let mut s = pair(&mut pc, &phone).await;
+    let mut inbox = s.take_inbox().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pc.server.send_to(phone.fingerprint(), ControlMsg::MediaCommand { cmd: MediaCmd::Next });
+    let m = timeout(Duration::from_secs(3), inbox.recv()).await.unwrap().unwrap();
+    assert_eq!(m, ControlMsg::MediaCommand { cmd: MediaCmd::Next });
+    s.send_control(ControlMsg::MediaCommand { cmd: MediaCmd::PlayPause }).unwrap();
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::MediaCommand { cmd: MediaCmd::PlayPause, .. }));
+}
+
+/// Phase 3 Task 1: the phone asks for PC sound; the PC streams it and the phone decodes it.
+#[tokio::test]
+async fn pc_audio_stream_reaches_phone() {
+    use hb_core::audio::OpusEncoder;
+    use hb_core::proto::{AudioPacket, ControlMsg};
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let s = pair(&mut pc, &phone).await;
+    s.send_control(ControlMsg::RequestPcAudio { on: true }).unwrap();
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::RequestPcAudio { on: true, .. }));
+
+    let c = cfg();
+    pc.server.send_to(phone.fingerprint(), ControlMsg::PcStreamStart { config: c });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let mut enc = OpusEncoder::new(&c).unwrap();
+    let mut out = vec![0i16; 960];
+    let mut heard = 0;
+    // Live cadence: the PC sends a frame and the phone's speaker pulls one, every 10 ms.
+    for i in 0..60usize {
+        let payload = bytes::Bytes::from(enc.encode(&tone(i)[..c.samples_per_frame() * 2]).unwrap());
+        let pkt = AudioPacket { seq: i as u32, capture_ts_us: i as u64 * 10_000, payload };
+        pc.server.send_datagram(phone.fingerprint(), pkt.encode());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if s.pull_pc_audio(&mut out) && out.iter().any(|&v| v.unsigned_abs() > 500) {
+            heard += 1;
+        }
+    }
+    assert!(heard > 5, "phone decoded only {heard} audible buffers");
+
+    pc.server.send_to(phone.fingerprint(), ControlMsg::PcStreamStop);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!s.pull_pc_audio(&mut out), "stopped stream must give silence");
+}
+
+/// Phase 3 Task 1: the supervisor keeps sticky requests (PC audio, battery) across a PC restart.
+#[tokio::test]
+async fn supervisor_resends_pc_audio_request_after_reconnect() {
+    use hb_core::proto::ControlMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let pc_id = DeviceIdentity::generate("pc").unwrap();
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let trust = Arc::new(RwLock::new(TrustStore::load(&dir.path().join("t.json")).unwrap()));
+    trust.write().unwrap().add(phone.fingerprint(), "phone".into());
+    let mut pc = pc_on(0, Some(pc_id.clone()), Some(trust.clone())).await;
+    let port = pc.server.local_port();
+    let sup = SenderSupervisor::spawn(addr(&pc), phone.clone(), Some(pc_id.fingerprint()), "phone".into());
+    sup.send_sticky(ControlMsg::RequestPcAudio { on: true });
+    sup.send_sticky(ControlMsg::Battery { percent: 50, charging: false });
+    let mut got_req = false;
+    while !got_req {
+        if let ReceiverEvent::RequestPcAudio { on: true, .. } = next_event(&mut pc).await {
+            got_req = true;
+        }
+    }
+    drop(pc);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut pc = pc_on(port, Some(pc_id), Some(trust)).await;
+    let (mut req, mut bat) = (false, false);
+    while !(req && bat) {
+        match next_event(&mut pc).await {
+            ReceiverEvent::RequestPcAudio { on: true, .. } => req = true,
+            ReceiverEvent::Battery { percent: 50, .. } => bat = true,
+            _ => {}
+        }
+    }
+    sup.shutdown();
+}

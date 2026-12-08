@@ -1,13 +1,15 @@
 //! Phone side: connect to a PC, pair, and stream Opus frames as QUIC datagrams.
 
 use super::{CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
-use crate::audio::{AudioConfig, CodecError, OpusEncoder, SilenceGate};
+use crate::audio::{AudioConfig, CodecError, OpusEncoder, Playback, SilenceGate};
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
 use crate::proto::{AudioPacket, ControlMsg, DeviceKind, PROTOCOL_VERSION, ProtoError, read_frame, write_frame};
 use crate::transport::{client_config, peer_fingerprint};
 use bytes::Bytes;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::mem::Discriminant;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -117,10 +119,30 @@ impl PendingSession {
         });
         let mut recv = self.recv;
         let (pc_audio_tx, pc_audio) = watch::channel(false);
+        let (inbox_tx, inbox) = mpsc::unbounded_channel::<ControlMsg>();
+        let playback: Arc<Mutex<Option<Playback>>> = Arc::new(Mutex::new(None));
+        let pb = playback.clone();
         tokio::spawn(async move {
             while let Ok(m) = read_frame::<_, ControlMsg>(&mut recv).await {
-                if let ControlMsg::PcAudio { playing } = m {
-                    pc_audio_tx.send_replace(playing);
+                match &m {
+                    ControlMsg::PcAudio { playing } => {
+                        pc_audio_tx.send_replace(*playing);
+                        continue;
+                    }
+                    ControlMsg::PcStreamStart { config } => *pb.lock().unwrap() = Playback::new(config).ok(),
+                    ControlMsg::PcStreamStop => *pb.lock().unwrap() = None,
+                    _ => {}
+                }
+                let _ = inbox_tx.send(m);
+            }
+        });
+        // PC → phone audio: datagrams go straight into the playout buffer.
+        let dconn = self.conn.clone();
+        let pb = playback.clone();
+        tokio::spawn(async move {
+            while let Ok(d) = dconn.read_datagram().await {
+                if let (Ok(pkt), Some(p)) = (AudioPacket::decode(&d), pb.lock().unwrap().as_mut()) {
+                    p.push(pkt, mono_us());
                 }
             }
         });
@@ -130,6 +152,8 @@ impl PendingSession {
             server_fp: self.server_fp,
             ctrl_tx,
             pc_audio,
+            inbox: Some(inbox),
+            playback,
             encoder: None,
             gate: SilenceGate::new(48000, SILENCE_HOLD_MS),
             seq: 0,
@@ -145,6 +169,8 @@ pub struct SenderSession {
     server_fp: Fingerprint,
     ctrl_tx: mpsc::UnboundedSender<ControlMsg>,
     pc_audio: watch::Receiver<bool>,
+    inbox: Option<mpsc::UnboundedReceiver<ControlMsg>>,
+    playback: Arc<Mutex<Option<Playback>>>,
     encoder: Option<OpusEncoder>,
     gate: SilenceGate,
     seq: u32,
@@ -184,6 +210,23 @@ impl SenderSession {
     /// Whether the PC's own media is playing, as last reported by the PC.
     pub fn pc_audio(&self) -> watch::Receiver<bool> {
         self.pc_audio.clone()
+    }
+
+    /// Messages from the PC other than `PcAudio` (media buttons, PC stream start/stop…). Once.
+    pub fn take_inbox(&mut self) -> Option<mpsc::UnboundedReceiver<ControlMsg>> {
+        self.inbox.take()
+    }
+
+    /// Fills `out` with PC audio (interleaved PCM16). Silence when the PC is not sending.
+    /// Returns true if any real audio was written.
+    pub fn pull_pc_audio(&self, out: &mut [i16]) -> bool {
+        match self.playback.lock().unwrap().as_mut() {
+            Some(p) => p.pull(out, mono_us()),
+            None => {
+                out.fill(0);
+                false
+            }
+        }
     }
 
     pub fn start(&mut self, cfg: AudioConfig) -> Result<(), SessionError> {
@@ -247,10 +290,12 @@ struct Shared {
     server_fp: Mutex<Option<Fingerprint>>,
     state: watch::Sender<ConnState>,
     shutdown: watch::Sender<bool>,
-    /// Last remote volume/mute the phone asked for; re-sent after every reconnect.
-    remote_volume: Mutex<Option<f32>>,
-    remote_mute: Mutex<Option<bool>>,
+    /// Latest message of each "state" kind (volume, mute, battery, PC-audio request…);
+    /// all re-sent after every reconnect.
+    sticky: Mutex<HashMap<Discriminant<ControlMsg>, ControlMsg>>,
     pc_audio: watch::Sender<bool>,
+    inbox_tx: mpsc::UnboundedSender<ControlMsg>,
+    inbox: Mutex<Option<mpsc::UnboundedReceiver<ControlMsg>>>,
 }
 
 /// Keeps a phone connected to one PC: reconnects with backoff (0.5 s → 5 s) and
@@ -263,15 +308,17 @@ pub struct SenderSupervisor {
 impl SenderSupervisor {
     /// Starts the background connect loop. Must be called inside a tokio runtime.
     pub fn spawn(addr: SocketAddr, id: DeviceIdentity, server_fp: Option<Fingerprint>, device_name: String) -> SenderSupervisor {
+        let (inbox_tx, inbox) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             session: Mutex::new(None),
             stream_cfg: Mutex::new(None),
             server_fp: Mutex::new(server_fp),
             state: watch::channel(ConnState::Connecting).0,
             shutdown: watch::channel(false).0,
-            remote_volume: Mutex::new(None),
-            remote_mute: Mutex::new(None),
+            sticky: Mutex::new(HashMap::new()),
             pc_audio: watch::channel(false).0,
+            inbox_tx,
+            inbox: Mutex::new(Some(inbox)),
         });
         tokio::spawn(run(shared.clone(), addr, id, device_name));
         SenderSupervisor { shared }
@@ -314,17 +361,42 @@ impl SenderSupervisor {
 
     /// Volume for this phone on the PC; remembered and re-sent after reconnects.
     pub fn set_remote_volume(&self, volume: f32) {
-        *self.shared.remote_volume.lock().unwrap() = Some(volume);
-        if let Some(s) = self.shared.session.lock().unwrap().as_ref() {
-            let _ = s.send_control(ControlMsg::RemoteVolume { volume });
-        }
+        self.send_sticky(ControlMsg::RemoteVolume { volume });
     }
 
     /// Mute this phone on the PC; remembered and re-sent after reconnects.
     pub fn set_remote_mute(&self, muted: bool) {
-        *self.shared.remote_mute.lock().unwrap() = Some(muted);
+        self.send_sticky(ControlMsg::RemoteMute { muted });
+    }
+
+    /// Sends now if connected; dropped while disconnected (notifications, media buttons).
+    pub fn send_control(&self, m: ControlMsg) {
         if let Some(s) = self.shared.session.lock().unwrap().as_ref() {
-            let _ = s.send_control(ControlMsg::RemoteMute { muted });
+            let _ = s.send_control(m);
+        }
+    }
+
+    /// Sends now and remembers it: the latest message of this kind is re-sent after every
+    /// reconnect (volume, mute, battery, now playing, PC-audio request).
+    pub fn send_sticky(&self, m: ControlMsg) {
+        self.shared.sticky.lock().unwrap().insert(std::mem::discriminant(&m), m.clone());
+        self.send_control(m);
+    }
+
+    /// Messages from the PC (media buttons, PC stream start/stop). Can be taken once.
+    /// A synthetic `PcStreamStop` arrives when the connection drops.
+    pub fn take_inbox(&self) -> Option<mpsc::UnboundedReceiver<ControlMsg>> {
+        self.shared.inbox.lock().unwrap().take()
+    }
+
+    /// PC audio for the phone's speaker; silence while disconnected or not streaming.
+    pub fn pull_pc_audio(&self, out: &mut [i16]) -> bool {
+        match self.shared.session.lock().unwrap().as_ref() {
+            Some(s) => s.pull_pc_audio(out),
+            None => {
+                out.fill(0);
+                false
+            }
         }
     }
 
@@ -375,11 +447,18 @@ async fn run(shared: Arc<Shared>, addr: SocketAddr, id: DeviceIdentity, name: St
                 if let Some(cfg) = *shared.stream_cfg.lock().unwrap() {
                     let _ = session.start(cfg);
                 }
-                if let Some(volume) = *shared.remote_volume.lock().unwrap() {
-                    let _ = session.send_control(ControlMsg::RemoteVolume { volume });
+                for m in shared.sticky.lock().unwrap().values() {
+                    let _ = session.send_control(m.clone());
                 }
-                if let Some(muted) = *shared.remote_mute.lock().unwrap() {
-                    let _ = session.send_control(ControlMsg::RemoteMute { muted });
+                if let Some(mut inbox) = session.take_inbox() {
+                    let tx = shared.inbox_tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(m) = inbox.recv().await {
+                            if tx.send(m).is_err() {
+                                break;
+                            }
+                        }
+                    });
                 }
                 let mut pc_audio = session.pc_audio();
                 let fwd = shared.clone();
@@ -406,6 +485,7 @@ async fn run(shared: Arc<Shared>, addr: SocketAddr, id: DeviceIdentity, name: St
                 }
                 shared.session.lock().unwrap().take();
                 shared.pc_audio.send_replace(false);
+                let _ = shared.inbox_tx.send(ControlMsg::PcStreamStop);
                 shared.state.send_replace(ConnState::Disconnected);
             }
             Err(SessionError::Rejected) => {
