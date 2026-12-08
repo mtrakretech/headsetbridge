@@ -1,0 +1,160 @@
+//! Wire protocol: audio datagrams and length-prefixed control messages.
+
+use crate::audio::AudioConfig;
+use bytes::{BufMut, Bytes, BytesMut};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+pub const PROTOCOL_VERSION: u16 = 1;
+const KIND_AUDIO: u8 = 1;
+const HEADER_LEN: usize = 1 + 4 + 8;
+pub const MAX_CTRL_FRAME: usize = 64 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    #[error("packet too short ({0} bytes)")]
+    Short(usize),
+    #[error("unknown packet kind {0}")]
+    Kind(u8),
+    #[error("control frame too large ({0} bytes)")]
+    Oversize(usize),
+    #[error("encoding: {0}")]
+    Codec(#[from] postcard::Error),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// One encoded audio frame. Wire layout: `[u8 kind=1][u32 seq BE][u64 capture_ts_us BE][payload]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioPacket {
+    pub seq: u32,
+    pub capture_ts_us: u64,
+    pub payload: Bytes,
+}
+
+impl AudioPacket {
+    pub fn encode(&self) -> Bytes {
+        let mut b = BytesMut::with_capacity(HEADER_LEN + self.payload.len());
+        b.put_u8(KIND_AUDIO);
+        b.put_u32(self.seq);
+        b.put_u64(self.capture_ts_us);
+        b.put_slice(&self.payload);
+        b.freeze()
+    }
+
+    pub fn decode(b: &[u8]) -> Result<AudioPacket, ProtoError> {
+        if b.len() < HEADER_LEN {
+            return Err(ProtoError::Short(b.len()));
+        }
+        if b[0] != KIND_AUDIO {
+            return Err(ProtoError::Kind(b[0]));
+        }
+        Ok(AudioPacket {
+            seq: u32::from_be_bytes(b[1..5].try_into().unwrap()),
+            capture_ts_us: u64::from_be_bytes(b[5..13].try_into().unwrap()),
+            payload: Bytes::copy_from_slice(&b[13..]),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceKind {
+    Phone,
+    Pc,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlMsg {
+    Hello { protocol: u16, device_name: String, device_kind: DeviceKind },
+    StreamStart { config: AudioConfig },
+    StreamStop,
+    Ping { t_us: u64 },
+    Pong { t_us: u64 },
+    LatencyMarker { capture_ts_us: u64 },
+}
+
+/// Write one length-prefixed (u32 BE) postcard frame.
+pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), ProtoError> {
+    let body = postcard::to_allocvec(msg)?;
+    if body.len() > MAX_CTRL_FRAME {
+        return Err(ProtoError::Oversize(body.len()));
+    }
+    let mut buf = Vec::with_capacity(4 + body.len());
+    buf.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    buf.extend_from_slice(&body);
+    w.write_all(&buf).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+/// Read one length-prefixed postcard frame; frames over 64 KiB are rejected.
+pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<T, ProtoError> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_CTRL_FRAME {
+        return Err(ProtoError::Oversize(len));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).await?;
+    Ok(postcard::from_bytes(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::{AudioConfig, LatencyMode};
+    use bytes::Bytes;
+
+    #[test]
+    fn audio_packet_roundtrip() {
+        let p = AudioPacket { seq: u32::MAX, capture_ts_us: 123, payload: Bytes::from(vec![7u8; 200]) };
+        let enc = p.encode();
+        assert_eq!(enc.len(), 13 + 200);
+        assert_eq!(enc[0], 1);
+        assert_eq!(AudioPacket::decode(&enc).unwrap(), p);
+    }
+
+    #[test]
+    fn audio_packet_rejects_short() {
+        assert!(AudioPacket::decode(&[1u8; 12]).is_err());
+    }
+
+    #[test]
+    fn audio_packet_rejects_wrong_kind() {
+        let mut enc = AudioPacket { seq: 1, capture_ts_us: 2, payload: Bytes::from_static(b"x") }.encode().to_vec();
+        enc[0] = 9;
+        assert!(AudioPacket::decode(&enc).is_err());
+    }
+
+    fn all_msgs() -> Vec<ControlMsg> {
+        let cfg = AudioConfig { sample_rate: 48000, channels: 2, frame_ms: 10, bitrate_bps: 160_000, fec: false };
+        let _ = LatencyMode::Balanced;
+        vec![
+            ControlMsg::Hello { protocol: PROTOCOL_VERSION, device_name: "POCO X4 GT".into(), device_kind: DeviceKind::Phone },
+            ControlMsg::StreamStart { config: cfg },
+            ControlMsg::StreamStop,
+            ControlMsg::Ping { t_us: 5 },
+            ControlMsg::Pong { t_us: 6 },
+            ControlMsg::LatencyMarker { capture_ts_us: 7 },
+        ]
+    }
+
+    #[tokio::test]
+    async fn ctrl_roundtrip_all_variants() {
+        let (mut a, mut b) = tokio::io::duplex(4096);
+        for m in all_msgs() {
+            write_frame(&mut a, &m).await.unwrap();
+            let got: ControlMsg = read_frame(&mut b).await.unwrap();
+            assert_eq!(got, m);
+        }
+    }
+
+    #[tokio::test]
+    async fn ctrl_rejects_oversize() {
+        use tokio::io::AsyncWriteExt;
+        let (mut a, mut b) = tokio::io::duplex(4096);
+        a.write_all(&70_000u32.to_be_bytes()).await.unwrap();
+        assert!(read_frame::<_, ControlMsg>(&mut b).await.is_err());
+    }
+}

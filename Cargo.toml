@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["spike/spike-rx"]
+members = ["core", "spike/spike-rx"]
 
 [workspace.package]
 edition = "2024"
-license = "UNLICENSED"
