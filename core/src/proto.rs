@@ -63,7 +63,7 @@ pub enum DeviceKind {
     Pc,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlMsg {
     Hello { protocol: u16, device_name: String, device_kind: DeviceKind },
     /// PC → phone: the phone is paired and may stream.
@@ -73,6 +73,12 @@ pub enum ControlMsg {
     Ping { t_us: u64 },
     Pong { t_us: u64 },
     LatencyMarker { capture_ts_us: u64 },
+    /// Phone → PC: playback volume for this phone's stream (0.0–1.5).
+    RemoteVolume { volume: f32 },
+    /// Phone → PC: mute this phone's stream on the PC.
+    RemoteMute { muted: bool },
+    /// PC → phone: the PC's own media started/stopped (for two-way auto-pause).
+    PcAudio { playing: bool },
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.

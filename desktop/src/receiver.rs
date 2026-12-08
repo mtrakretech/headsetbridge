@@ -5,7 +5,7 @@ use crate::player::PwPlayer;
 use crate::settings::Settings;
 use hb_core::audio::{AudioConfig, JitterBuffer, LatencyMode, OpusDecoder, Pop};
 use hb_core::identity::{DeviceIdentity, Fingerprint};
-use hb_core::proto::AudioPacket;
+use hb_core::proto::{AudioPacket, ControlMsg};
 use hb_core::session::{ReceiverEvent, ReceiverServer};
 use hb_core::trust::TrustStore;
 use std::collections::HashMap;
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// How much decoded audio we keep queued for PipeWire.
-const RING_TARGET_MS: f32 = 15.0;
+const RING_TARGET_MS: f32 = 10.0;
+/// A phone counts as playing if a packet arrived this recently (its silence gate stops sending).
+const PLAYING_WINDOW: Duration = Duration::from_millis(700);
 const TICK: Duration = Duration::from_millis(2);
 const CLICK_THRESHOLD: i16 = 16384;
 
@@ -39,8 +41,18 @@ pub struct PhoneView {
     pub name: String,
     pub streaming: bool,
     pub volume: f32,
+    pub muted: bool,
     pub buffer_ms: u32,
     pub last_latency_ms: Option<f32>,
+    /// Peak of recently played audio, 0.0–1.0 (after volume).
+    pub level: f32,
+    pub last_packet: Option<Instant>,
+}
+
+impl PhoneView {
+    pub fn playing(&self) -> bool {
+        self.streaming && self.last_packet.is_some_and(|t| t.elapsed() < PLAYING_WINDOW)
+    }
 }
 
 /// State the UI reads.
@@ -49,14 +61,30 @@ pub struct HubState {
     pub port: u16,
     pub pairing: Vec<PairingPrompt>,
     pub phones: HashMap<Fingerprint, PhoneView>,
+    /// Paired phones (fingerprint, name), including ones not connected now.
+    pub trusted: Vec<(Fingerprint, String)>,
+    pub settings: Settings,
     pub error: Option<String>,
+    /// Network announcement running (phones can find this PC).
+    pub discoverable: bool,
+    /// MPRIS reachable: auto-pause can work.
+    pub media_control: bool,
+    /// The PC's own media is playing.
+    pub pc_playing: bool,
+    pub pc_name: String,
 }
 
 pub enum HubCmd {
     Approve(Fingerprint, String),
     Reject(Fingerprint),
     SetVolume(Fingerprint, f32),
-    SetLatencyMode(LatencyMode),
+    SetMute(Fingerprint, bool),
+    /// Remove a paired phone: it must pair again next time.
+    Forget(Fingerprint),
+    /// Replace the settings (persisted and applied).
+    Settings(Settings),
+    /// From the media thread: the PC's own media started or stopped.
+    PcAudio(bool),
 }
 
 struct PipelineHandle {
@@ -74,14 +102,15 @@ pub struct Hub {
 impl Hub {
     /// Starts the server on the current tokio runtime. `repaint` is called on every change.
     pub fn start(settings: Settings, auto_approve: bool, repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
-        let state = Arc::new(Mutex::new(HubState::default()));
+        let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name(), ..Default::default() }));
         let (tx, rx) = mpsc::unbounded_channel();
+        crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
         tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint));
         Hub { state, cmds: tx }
     }
 }
 
-fn pc_name() -> String {
+pub fn pc_name() -> String {
     std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "Linux PC".into())
 }
 
@@ -101,15 +130,25 @@ async fn run(
         Ok(t) => Arc::new(RwLock::new(t)),
         Err(e) => return fail(&state, &repaint, format!("trusted devices: {e}")),
     };
-    let mut server = match ReceiverServer::bind(settings.port, id, trust, pc_name()).await {
+    let id_fp_hex = id.fingerprint().to_hex();
+    let mut server = match ReceiverServer::bind(settings.port, id, trust.clone(), pc_name()).await {
         Ok(s) => s,
         Err(e) => return fail(&state, &repaint, format!("cannot listen on UDP {}: {e}", settings.port)),
     };
     let mut events = server.take_events().expect("events");
-    state.lock().unwrap().port = server.local_port();
+    let fp_hex = id_fp_hex;
+    let port = server.local_port();
+    let mut advertiser = None;
+    {
+        let mut st = state.lock().unwrap();
+        st.port = port;
+        st.trusted = trusted_list(&trust);
+    }
+    apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
     repaint();
     let mut pipelines: HashMap<Fingerprint, PipelineHandle> = HashMap::new();
     let settings_path = dir.join("settings.json");
+    let mut pc_playing = false;
 
     loop {
         tokio::select! {
@@ -120,8 +159,11 @@ async fn run(
                         eprintln!("pairing request from {name}: code {code}");
                         if auto_approve {
                             server.approve(fp, name);
+                            state.lock().unwrap().trusted = trusted_list(&trust);
                         } else {
-                            state.lock().unwrap().pairing.push(PairingPrompt { fp, name, code });
+                            let mut st = state.lock().unwrap();
+                            st.pairing.retain(|p| p.fp != fp);
+                            st.pairing.push(PairingPrompt { fp, name, code });
                         }
                     }
                     ReceiverEvent::PairingEnded { fp } => {
@@ -132,11 +174,14 @@ async fn run(
                         if let Some(old) = pipelines.remove(&fp) {
                             old.stop.store(true, Ordering::Relaxed);
                         }
-                        let volume = *settings.volume_per_phone.get(&fp.to_hex()).unwrap_or(&1.0);
-                        let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, volume, state.clone(), repaint.clone());
+                        let hex = fp.to_hex();
+                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+                        let muted = settings.muted_phones.contains(&hex);
+                        let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, effective(volume, muted), state.clone(), repaint.clone());
                         handle.conn = conn;
                         pipelines.insert(fp, handle);
-                        state.lock().unwrap().phones.insert(fp, PhoneView { name, streaming: true, volume, buffer_ms: 0, last_latency_ms: None });
+                        state.lock().unwrap().phones.insert(fp, PhoneView { name, streaming: true, volume, muted, buffer_ms: 0, last_latency_ms: None, level: 0.0, last_packet: None });
+                        server.send_to(fp, ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
                     }
                     ReceiverEvent::PhoneDisconnected { fp, conn } => {
                         // A late disconnect from an older connection must not stop the current stream.
@@ -148,12 +193,21 @@ async fn run(
                         }
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.streaming = false;
+                            v.level = 0.0;
                         }
                     }
                     ReceiverEvent::Marker { fp, arrival_us, .. } => {
                         if let Some(p) = pipelines.get(&fp) {
                             let _ = p.markers.send(arrival_us);
                         }
+                    }
+                    ReceiverEvent::RemoteVolume { fp, volume } => {
+                        set_volume(fp, Some(volume), None, &mut settings, &pipelines, &state);
+                        let _ = settings.save(&settings_path);
+                    }
+                    ReceiverEvent::RemoteMute { fp, muted } => {
+                        set_volume(fp, None, Some(muted), &mut settings, &pipelines, &state);
+                        let _ = settings.save(&settings_path);
                     }
                 }
                 repaint();
@@ -163,31 +217,114 @@ async fn run(
                 match cmd {
                     HubCmd::Approve(fp, name) => {
                         server.approve(fp, name);
-                        state.lock().unwrap().pairing.retain(|p| p.fp != fp);
+                        let mut st = state.lock().unwrap();
+                        st.pairing.retain(|p| p.fp != fp);
+                        st.trusted = trusted_list(&trust);
                     }
                     HubCmd::Reject(fp) => {
                         server.reject(fp);
                         state.lock().unwrap().pairing.retain(|p| p.fp != fp);
                     }
                     HubCmd::SetVolume(fp, v) => {
-                        if let Some(p) = pipelines.get(&fp) {
-                            p.volume.store(v.to_bits(), Ordering::Relaxed);
-                        }
-                        if let Some(view) = state.lock().unwrap().phones.get_mut(&fp) {
-                            view.volume = v;
-                        }
-                        settings.volume_per_phone.insert(fp.to_hex(), v);
+                        set_volume(fp, Some(v), None, &mut settings, &pipelines, &state);
                         let _ = settings.save(&settings_path);
                     }
-                    HubCmd::SetLatencyMode(m) => {
-                        settings.latency_mode = m;
+                    HubCmd::SetMute(fp, m) => {
+                        set_volume(fp, None, Some(m), &mut settings, &pipelines, &state);
                         let _ = settings.save(&settings_path);
+                    }
+                    HubCmd::Forget(fp) => {
+                        {
+                            let mut t = trust.write().unwrap();
+                            t.remove(&fp);
+                            let _ = t.save();
+                        }
+                        if let Some(p) = pipelines.remove(&fp) {
+                            p.stop.store(true, Ordering::Relaxed);
+                        }
+                        let hex = fp.to_hex();
+                        settings.volume_per_phone.remove(&hex);
+                        settings.muted_phones.retain(|h| *h != hex);
+                        let _ = settings.save(&settings_path);
+                        let mut st = state.lock().unwrap();
+                        st.phones.remove(&fp);
+                        st.trusted = trusted_list(&trust);
+                        st.settings = settings.clone();
+                    }
+                    HubCmd::Settings(new) => {
+                        let pause_phone_changed = new.pause_phone_when_pc_plays != settings.pause_phone_when_pc_plays;
+                        settings = new;
+                        let _ = settings.save(&settings_path);
+                        state.lock().unwrap().settings = settings.clone();
+                        apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
+                        if pause_phone_changed {
+                            server.broadcast(ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
+                        }
+                    }
+                    HubCmd::PcAudio(playing) => {
+                        pc_playing = playing;
+                        state.lock().unwrap().pc_playing = playing;
+                        server.broadcast(ControlMsg::PcAudio { playing: playing && settings.pause_phone_when_pc_plays });
                     }
                 }
                 repaint();
             }
         }
     }
+}
+
+fn effective(volume: f32, muted: bool) -> f32 {
+    if muted { 0.0 } else { volume }
+}
+
+/// Updates a phone's volume and/or mute everywhere: pipeline, UI view, settings.
+fn set_volume(
+    fp: Fingerprint,
+    volume: Option<f32>,
+    muted: Option<bool>,
+    settings: &mut Settings,
+    pipelines: &HashMap<Fingerprint, PipelineHandle>,
+    state: &Arc<Mutex<HubState>>,
+) {
+    let hex = fp.to_hex();
+    if let Some(v) = volume {
+        settings.volume_per_phone.insert(hex.clone(), v.clamp(0.0, 1.5));
+    }
+    if let Some(m) = muted {
+        settings.muted_phones.retain(|h| *h != hex);
+        if m {
+            settings.muted_phones.push(hex.clone());
+        }
+    }
+    let v = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+    let m = settings.muted_phones.contains(&hex);
+    if let Some(p) = pipelines.get(&fp) {
+        p.volume.store(effective(v, m).to_bits(), Ordering::Relaxed);
+    }
+    let mut st = state.lock().unwrap();
+    if let Some(view) = st.phones.get_mut(&fp) {
+        view.volume = v;
+        view.muted = m;
+    }
+    st.settings = settings.clone();
+}
+
+fn trusted_list(trust: &Arc<RwLock<TrustStore>>) -> Vec<(Fingerprint, String)> {
+    let mut v: Vec<_> = trust.read().unwrap().list().into_iter().map(|d| (d.fingerprint, d.name)).collect();
+    v.sort_by(|a, b| a.1.cmp(&b.1));
+    v
+}
+
+fn apply_discovery(state: &Arc<Mutex<HubState>>, settings: &Settings, advertiser: &mut Option<crate::discovery::Advertiser>, fp_hex: &str, port: u16) {
+    if settings.discoverable && advertiser.is_none() {
+        match crate::discovery::Advertiser::start(&pc_name(), fp_hex, port) {
+            Ok(a) => *advertiser = Some(a),
+            Err(e) => eprintln!("discovery: {e}"),
+        }
+    } else if !settings.discoverable {
+        *advertiser = None;
+    }
+    state.lock().unwrap().discoverable = advertiser.is_some();
 }
 
 fn fail(state: &Arc<Mutex<HubState>>, repaint: &Arc<dyn Fn() + Send + Sync>, msg: String) {
@@ -241,10 +378,14 @@ fn spawn_pipeline(
             let mut last_ui = Instant::now();
             let mut core_to_local: Option<i64> = None;
 
+            let mut peak = 0f32;
+            let mut last_meter = Instant::now();
             while !stop.load(Ordering::Relaxed) {
+                let mut got_packet = false;
                 loop {
                     match audio.try_recv() {
                         Ok((pkt, arrival)) => {
+                            got_packet = true;
                             let local = mono_us(start) as i64;
                             core_to_local.get_or_insert(local - arrival as i64);
                             jb.push(pkt, arrival);
@@ -288,7 +429,26 @@ fn spawn_pipeline(
                         }
                     }
                     let out = drift.process(&pcm, *avg, jb.target_ms() as f32);
+                    let gain = f32::from_bits(vol.load(Ordering::Relaxed));
+                    let p = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0 * gain;
+                    peak = peak.max(p.min(1.0));
                     player.write(&out);
+                }
+
+                if got_packet || last_meter.elapsed() > Duration::from_millis(33) {
+                    let mut st = state.lock().unwrap();
+                    if let Some(v) = st.phones.get_mut(&fp) {
+                        if got_packet {
+                            v.last_packet = Some(Instant::now());
+                        }
+                        if last_meter.elapsed() > Duration::from_millis(33) {
+                            v.level = peak;
+                            peak = 0.0;
+                            last_meter = Instant::now();
+                            drop(st);
+                            repaint();
+                        }
+                    }
                 }
 
                 if last_ui.elapsed() > Duration::from_millis(250) {

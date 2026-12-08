@@ -14,11 +14,30 @@ pub struct Settings {
     /// Keyed by phone fingerprint hex; 0.0..=1.5.
     pub volume_per_phone: HashMap<String, f32>,
     pub latency_mode: LatencyMode,
+    /// Phones muted on this PC (fingerprint hex).
+    pub muted_phones: Vec<String>,
+    /// Pause the PC's media players while a phone plays; resume them after.
+    pub pause_pc_media: bool,
+    /// Ask phones to pause their media while the PC's own media plays.
+    pub pause_phone_when_pc_plays: bool,
+    /// Closing the window keeps HeadsetBridge running in the tray.
+    pub close_to_tray: bool,
+    /// Announce this PC on the network so phones find it automatically.
+    pub discoverable: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, volume_per_phone: HashMap::new(), latency_mode: LatencyMode::Balanced }
+        Self {
+            port: DEFAULT_PORT,
+            volume_per_phone: HashMap::new(),
+            latency_mode: LatencyMode::Balanced,
+            muted_phones: Vec::new(),
+            pause_pc_media: true,
+            pause_phone_when_pc_plays: true,
+            close_to_tray: true,
+            discoverable: true,
+        }
     }
 }
 
@@ -63,6 +82,17 @@ mod tests {
         let back = Settings::load(&path);
         assert_eq!(back.volume_per_phone.get("abcd"), Some(&0.5));
         assert_eq!(back.latency_mode, LatencyMode::Low);
+    }
+
+    #[test]
+    fn old_settings_file_gets_new_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, br#"{"port":47820,"volume_per_phone":{},"latency_mode":"Low"}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.latency_mode, LatencyMode::Low);
+        assert!(s.pause_pc_media && s.pause_phone_when_pc_plays && s.close_to_tray && s.discoverable);
+        assert!(s.muted_phones.is_empty());
     }
 
     #[test]

@@ -1,16 +1,24 @@
 //! HeadsetBridge desktop: receives phone audio and plays it through PipeWire.
 mod app;
+mod autostart;
+mod discovery;
 mod drift;
+mod media;
 mod player;
 mod receiver;
 mod settings;
+mod theme;
+mod tray;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--headless");
-    let auto_approve = args.iter().any(|a| a == "--auto-approve");
+    // Dev-only: trust every phone without asking (never in release builds).
+    let auto_approve = cfg!(debug_assertions) && args.iter().any(|a| a == "--auto-approve");
+    let minimized = args.iter().any(|a| a == "--minimized");
     let settings = settings::Settings::load(&settings::config_dir().join("settings.json"));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
 
@@ -36,8 +44,42 @@ fn main() {
             }
         }),
     );
+    // App-menu launcher pointing at this binary, so HeadsetBridge shows up in Activities.
+    if let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
+        let _ = autostart::install_launcher(&dir, &exe);
+    }
+
+    let quitting = Arc::new(AtomicBool::new(false));
+    let tray_ok = Arc::new(AtomicBool::new(false));
+    {
+        let tray = tray::Tray { state: hub.state.clone(), cmds: hub.cmds.clone(), ctx: ctx_cell.clone(), quitting: quitting.clone() };
+        let ok = tray_ok.clone();
+        rt.spawn(async move {
+            use ksni::TrayMethods;
+            match tray.spawn().await {
+                Ok(handle) => {
+                    ok.store(true, Ordering::Relaxed);
+                    // Refresh tooltip/menu state now and then.
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        if handle.update(|_| {}).await.is_none() {
+                            break;
+                        }
+                    }
+                }
+                Err(e) => eprintln!("tray unavailable: {e}"),
+            }
+        });
+    }
+
+    let icon = eframe::egui::IconData { rgba: theme::icon_rgba(128), width: 128, height: 128 };
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([440.0, 560.0]).with_title("HeadsetBridge").with_app_id("app.headsetbridge"),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([920.0, 640.0])
+            .with_min_inner_size([760.0, 520.0])
+            .with_title("HeadsetBridge")
+            .with_app_id("app.headsetbridge")
+            .with_icon(icon),
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -45,7 +87,10 @@ fn main() {
         options,
         Box::new(move |cc| {
             let _ = ctx_cell.set(cc.egui_ctx.clone());
-            Ok(Box::new(app::App::new(hub, settings)))
+            if minimized {
+                cc.egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(true));
+            }
+            Ok(Box::new(app::App::new(cc, hub, tray_ok, quitting)))
         }),
     );
     if let Err(e) = result {

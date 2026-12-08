@@ -37,6 +37,10 @@ pub enum ReceiverEvent {
     /// The stream `conn` of phone `fp` stopped or its connection closed.
     PhoneDisconnected { fp: Fingerprint, conn: u64 },
     Marker { fp: Fingerprint, capture_ts_us: u64, arrival_us: u64 },
+    /// The phone changed its playback volume on this PC (0.0–1.5).
+    RemoteVolume { fp: Fingerprint, volume: f32 },
+    /// The phone muted or unmuted itself on this PC.
+    RemoteMute { fp: Fingerprint, muted: bool },
 }
 
 struct Inner {
@@ -45,6 +49,8 @@ struct Inner {
     trust: Arc<RwLock<TrustStore>>,
     pending: Mutex<HashMap<Fingerprint, Pending>>,
     events: mpsc::Sender<ReceiverEvent>,
+    /// Outgoing control messages per live connection: id → (phone, queue).
+    outbox: Mutex<HashMap<u64, (Fingerprint, mpsc::UnboundedSender<ControlMsg>)>>,
 }
 
 pub struct ReceiverServer {
@@ -62,7 +68,7 @@ impl ReceiverServer {
         let addr: SocketAddr = ([0, 0, 0, 0], port).into();
         let endpoint = quinn::Endpoint::server(cfg, addr)?;
         let (tx, rx) = mpsc::channel(64);
-        let inner = Arc::new(Inner { id, name, trust, pending: Mutex::new(HashMap::new()), events: tx });
+        let inner = Arc::new(Inner { id, name, trust, pending: Mutex::new(HashMap::new()), events: tx, outbox: Mutex::new(HashMap::new()) });
         let ep = endpoint.clone();
         let accept_inner = inner.clone();
         tokio::spawn(async move {
@@ -94,6 +100,22 @@ impl ReceiverServer {
             }
         }
         let _ = p.decide.send(true);
+    }
+
+    /// Sends a control message to every connected phone.
+    pub fn broadcast(&self, m: ControlMsg) {
+        for (_, tx) in self.inner.outbox.lock().unwrap().values() {
+            let _ = tx.send(m.clone());
+        }
+    }
+
+    /// Sends a control message to every connection of one phone.
+    pub fn send_to(&self, fp: Fingerprint, m: ControlMsg) {
+        for (f, tx) in self.inner.outbox.lock().unwrap().values() {
+            if *f == fp {
+                let _ = tx.send(m.clone());
+            }
+        }
     }
 
     pub fn reject(&self, fp: Fingerprint) {
@@ -152,6 +174,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
 
     let mut audio_tx: Option<mpsc::Sender<(AudioPacket, u64)>> = None;
     let mut stream_id = 0u64;
+    let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ControlMsg>();
+    inner.outbox.lock().unwrap().insert(conn_id, (fp, out_tx));
     loop {
         tokio::select! {
             m = ctrl_rx.recv() => match m {
@@ -172,9 +197,21 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 Some(ControlMsg::Ping { t_us }) => {
                     let _ = write_frame(&mut send, &ControlMsg::Pong { t_us }).await;
                 }
+                Some(ControlMsg::RemoteVolume { volume }) => {
+                    let volume = if volume.is_finite() { volume.clamp(0.0, 1.5) } else { 1.0 };
+                    let _ = inner.events.send(ReceiverEvent::RemoteVolume { fp, volume }).await;
+                }
+                Some(ControlMsg::RemoteMute { muted }) => {
+                    let _ = inner.events.send(ReceiverEvent::RemoteMute { fp, muted }).await;
+                }
                 Some(_) => {}
                 None => break,
             },
+            Some(m) = out_rx.recv() => {
+                if write_frame(&mut send, &m).await.is_err() {
+                    break;
+                }
+            }
             d = conn.read_datagram() => match d {
                 Ok(bytes) => {
                     if let (Some(tx), Ok(pkt)) = (audio_tx.as_ref(), AudioPacket::decode(&bytes)) {
@@ -186,6 +223,7 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
             },
         }
     }
+    inner.outbox.lock().unwrap().remove(&conn_id);
     if audio_tx.is_some() {
         let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp, conn: stream_id }).await;
     }

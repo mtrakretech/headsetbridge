@@ -262,3 +262,36 @@ async fn late_approve_does_not_trust() {
     pc.server.approve(phone.fingerprint(), "phone".into());
     assert!(!pc.trust.read().unwrap().contains(&phone.fingerprint()));
 }
+
+/// Handy release Task 1: phone-side volume/mute controls reach the PC.
+#[tokio::test]
+async fn remote_volume_reaches_pc() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let s = pair(&mut pc, &phone).await;
+    s.send_control(hb_core::proto::ControlMsg::RemoteVolume { volume: 0.4 }).unwrap();
+    s.send_control(hb_core::proto::ControlMsg::RemoteMute { muted: true }).unwrap();
+    match next_event(&mut pc).await {
+        ReceiverEvent::RemoteVolume { fp, volume } => {
+            assert_eq!(fp, phone.fingerprint());
+            assert!((volume - 0.4).abs() < 1e-6);
+        }
+        e => panic!("expected RemoteVolume, got {e:?}"),
+    }
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::RemoteMute { muted: true, .. }));
+}
+
+/// Handy release Task 1: the PC tells connected phones when its own media plays.
+#[tokio::test]
+async fn pc_audio_reaches_phone() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let s = pair(&mut pc, &phone).await;
+    let mut rx = s.pc_audio();
+    assert!(!*rx.borrow());
+    // The connection registers for outgoing messages right after Welcome; give it a moment.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pc.server.broadcast(hb_core::proto::ControlMsg::PcAudio { playing: true });
+    timeout(Duration::from_secs(3), rx.changed()).await.expect("no PcAudio").unwrap();
+    assert!(*rx.borrow());
+}

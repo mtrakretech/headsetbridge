@@ -70,6 +70,8 @@ pub struct SenderStats {
 #[uniffi::export(with_foreign)]
 pub trait HbListener: Send + Sync {
     fn on_state_changed(&self, state: ConnState);
+    /// The PC's own media started (`true`) or stopped playing.
+    fn on_pc_audio(&self, playing: bool);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -81,6 +83,8 @@ pub struct HbSender {
     device_name: String,
     sup: Mutex<Option<SenderSupervisor>>,
     scratch: Mutex<Vec<i16>>,
+    /// Peak of the last captured frame, 0.0–1.0, as f32 bits.
+    level: std::sync::atomic::AtomicU32,
     listener: Arc<Mutex<Option<Arc<dyn HbListener>>>>,
 }
 
@@ -96,6 +100,7 @@ impl HbSender {
             device_name,
             sup: Mutex::new(None),
             scratch: Mutex::new(Vec::with_capacity(960)),
+            level: std::sync::atomic::AtomicU32::new(0),
             listener: Arc::new(Mutex::new(None)),
         }))
     }
@@ -113,6 +118,17 @@ impl HbSender {
         let _guard = self.rt.enter();
         let sup = SenderSupervisor::spawn(addr, self.id.clone(), pin, self.device_name.clone());
         let mut states = sup.subscribe();
+        let mut pc_audio = sup.pc_audio();
+        let pc_listener = self.listener.clone();
+        self.rt.spawn(async move {
+            while pc_audio.changed().await.is_ok() {
+                let playing = *pc_audio.borrow_and_update();
+                let l = pc_listener.lock().unwrap().clone();
+                if let Some(l) = l {
+                    l.on_pc_audio(playing);
+                }
+            }
+        });
         let listener = self.listener.clone();
         self.rt.spawn(async move {
             loop {
@@ -140,6 +156,25 @@ impl HbSender {
         if let Some(s) = self.sup.lock().unwrap().as_ref() {
             s.stop_stream();
         }
+    }
+
+    /// Playback volume for this phone on the PC (0.0–1.5); kept across reconnects.
+    pub fn set_remote_volume(&self, volume: f32) {
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.set_remote_volume(volume);
+        }
+    }
+
+    /// Mutes this phone on the PC; kept across reconnects.
+    pub fn set_remote_mute(&self, muted: bool) {
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.set_remote_mute(muted);
+        }
+    }
+
+    /// Peak level of the most recent captured frame, 0.0–1.0 (for a meter).
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn send_latency_marker(&self) {
@@ -189,6 +224,8 @@ impl HbSender {
         let mut scratch = self.scratch.lock().unwrap();
         scratch.clear();
         scratch.extend(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        let peak = scratch.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
+        self.level.store(peak.to_bits(), std::sync::atomic::Ordering::Relaxed);
         if let Some(s) = self.sup.lock().unwrap().as_ref() {
             s.push_pcm(&scratch);
         }
