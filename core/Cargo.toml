@@ -10,6 +10,7 @@ serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.2", features = ["alloc"] }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "macros", "sync", "time", "net"] }
+rusty-opus = "1.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "macros", "sync", "time", "net", "test-util"] }

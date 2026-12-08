@@ -65,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "postcard",
+ "rusty-opus",
  "serde",
  "thiserror",
  "tokio",
@@ -155,6 +156,12 @@ checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
 ]
+
+[[package]]
+name = "rusty-opus"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3255d1fe9772031f725ddb6207044332972ce62ec16f838fc41eeace8983fba8"
 
 [[package]]
 name = "scopeguard"
