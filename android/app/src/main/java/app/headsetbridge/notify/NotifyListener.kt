@@ -28,6 +28,10 @@ class NotifyListener : NotificationListenerService() {
         }
     }
 
+    private companion object {
+        const val TAG = "HbNotify"
+    }
+
     private fun component() = ComponentName(this, NotifyListener::class.java)
 
     override fun onListenerConnected() {
@@ -67,10 +71,14 @@ class NotifyListener : NotificationListenerService() {
                 return
             }
         }
-        if (!NotificationFilter.shouldForward(info)) return
+        if (!NotificationFilter.shouldForward(info)) {
+            android.util.Log.d(TAG, "skip ${sbn.packageName}: filtered")
+            return
+        }
         val onlyOnce = n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0
         if (NotificationFilter.isSilentUpdate(sbn.key in forwarded, onlyOnce)) return
         forwarded += sbn.key
+        android.util.Log.i(TAG, "forward ${sbn.packageName} (${title.length}+${text.length} chars)")
         CoreBridge.notify(sbn.key, appLabel(sbn.packageName), title, text, NotificationFilter.isCall(n.category))
     }
 

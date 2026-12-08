@@ -38,6 +38,8 @@ pub struct Settings {
     pub alert_volume: f32,
     /// Volume a newly paired phone starts at, 0.0..=1.5.
     pub default_volume: f32,
+    /// Look for a new version on GitHub when the app starts.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +60,7 @@ impl Default for Settings {
             accent: 0,
             alert_volume: 0.7,
             default_volume: 1.0,
+            check_updates: true,
         }
     }
 }
@@ -118,6 +121,7 @@ mod tests {
         assert_eq!(s.accent, 0);
         assert_eq!(s.alert_volume, 0.7);
         assert_eq!(s.default_volume, 1.0);
+        assert!(s.check_updates);
     }
 
     #[test]

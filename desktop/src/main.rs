@@ -14,6 +14,7 @@ mod settings;
 mod theme;
 mod text;
 mod tray;
+mod update;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};

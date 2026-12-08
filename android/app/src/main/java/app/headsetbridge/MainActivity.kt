@@ -38,6 +38,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        // Look for a newer release once per launch; nothing installs without the user's tap.
+        if (savedInstanceState == null && app.headsetbridge.core.CoreBridge.settings.checkUpdates.value) {
+            lifecycleScope.launch { app.headsetbridge.core.Updater.check() }
+        }
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)

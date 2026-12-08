@@ -1,6 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// One version for both apps: the repository's VERSION file (e.g. 0.2.0).
+val hbVersion = rootProject.file("../VERSION").readText().trim()
+val hbVersionCode = hbVersion.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
+
+// Release signing: android/keystore.properties locally, HB_* environment variables in CI.
+// Every release must use the same key, or Android refuses to install it as an update.
+val signing = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+    System.getenv("HB_KEYSTORE")?.let { setProperty("storeFile", it) }
+    System.getenv("HB_KEYSTORE_PASSWORD")?.let { setProperty("storePassword", it); setProperty("keyPassword", it) }
+    System.getenv("HB_KEY_ALIAS")?.let { setProperty("keyAlias", it) }
 }
 
 android {
@@ -10,10 +26,23 @@ android {
         applicationId = "app.headsetbridge"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = hbVersionCode
+        versionName = hbVersion
     }
-    buildFeatures { compose = true }
+    signingConfigs {
+        if (signing.getProperty("storeFile") != null) {
+            create("release") {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
+    }
+    buildTypes {
+        release { signingConfigs.findByName("release")?.let { signingConfig = it } }
+    }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 

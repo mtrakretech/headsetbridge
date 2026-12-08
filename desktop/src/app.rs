@@ -33,15 +33,68 @@ pub struct App {
     quitting: Arc<AtomicBool>,
     forget_armed: Option<Fingerprint>,
     meters: HashMap<Fingerprint, f32>,
+    update: Arc<std::sync::Mutex<Upd>>,
+}
+
+/// Where the updater is, shown in Settings and the sidebar.
+#[derive(Clone)]
+enum Upd {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::update::Release),
+    Installing(String),
+    Installed(String),
+    Failed(String),
 }
 
 impl App {
+    /// Checks for, or installs, an update on a background thread.
+    fn run_update(&self, ctx: &egui::Context, install: Option<crate::update::Release>) {
+        let st = self.update.clone();
+        let ctx = ctx.clone();
+        *st.lock().unwrap() = match &install {
+            Some(r) => Upd::Installing(r.version.clone()),
+            None => Upd::Checking,
+        };
+        std::thread::spawn(move || {
+            let next = match install {
+                None => match crate::update::check() {
+                    Ok(Some(r)) => Upd::Available(r),
+                    Ok(None) => Upd::UpToDate,
+                    Err(e) => Upd::Failed(format!("Couldn't check: {e}")),
+                },
+                Some(r) => match crate::update::install(&r) {
+                    Ok(()) => Upd::Installed(r.version),
+                    Err(e) => Upd::Failed(e),
+                },
+            };
+            *st.lock().unwrap() = next;
+            ctx.request_repaint();
+        });
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Hub, tray_ok: Arc<AtomicBool>, quitting: Arc<AtomicBool>) -> Self {
         // Kurdish, Arabic and Persian text from phones (notifications, callers, songs).
         cc.egui_ctx.set_fonts(crate::text::font_definitions());
         theme::apply(&cc.egui_ctx);
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
-        Self { hub, page: Page::Home, lan_ips: lan_ips(), autostart, tray_ok, quitting, forget_armed: None, meters: HashMap::new() }
+        let check = hub.state.lock().unwrap().settings.check_updates;
+        let app = Self {
+            hub,
+            page: Page::Home,
+            lan_ips: lan_ips(),
+            autostart,
+            tray_ok,
+            quitting,
+            forget_armed: None,
+            meters: HashMap::new(),
+            update: Arc::new(std::sync::Mutex::new(Upd::Idle)),
+        };
+        if check {
+            app.run_update(&cc.egui_ctx, None);
+        }
+        app
     }
 
     fn send(&self, c: HubCmd) {
@@ -252,6 +305,9 @@ impl App {
                 (None, p) => (OK, format!("Ready · UDP {p}")),
             };
             status_line(ui, dot, &text);
+            if let Upd::Available(r) = &*self.update.lock().unwrap() {
+                status_line(ui, accent(), &format!("Update {} ready", r.version));
+            }
             if snap.discoverable {
                 status_line(ui, accent2(), "Visible to phones");
             }
@@ -674,6 +730,51 @@ impl App {
                 "Keep running when the window is closed",
                 if tray { "Closing minimizes; use the tray icon to show or quit." } else { "No tray available here: closing quits the app." },
             );
+        });
+
+        section(ui, "Updates", |ui| {
+            let upd = self.update.lock().unwrap().clone();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("HeadsetBridge {}", crate::update::CURRENT)).strong());
+                    let (line, col) = match &upd {
+                        Upd::Idle => ("Not checked yet".to_string(), MUTED),
+                        Upd::Checking => ("Checking GitHub…".to_string(), MUTED),
+                        Upd::UpToDate => ("You have the latest version".to_string(), OK),
+                        Upd::Available(r) => (format!("Version {} is available", r.version), accent()),
+                        Upd::Installing(v) => (format!("Downloading and checking {v}…"), MUTED),
+                        Upd::Installed(v) => (format!("{v} installed. Restart to use it."), OK),
+                        Upd::Failed(e) => (e.clone(), DANGER),
+                    };
+                    ui.label(RichText::new(line).small().color(col));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &upd {
+                    Upd::Available(r) => {
+                        if ui.add(egui::Button::new(RichText::new("Install").color(Color32::WHITE)).fill(accent())).clicked() {
+                            self.run_update(ui.ctx(), Some(r.clone()));
+                        }
+                    }
+                    Upd::Installed(_) => {
+                        if ui.add(egui::Button::new(RichText::new("Restart now").color(Color32::WHITE)).fill(accent())).clicked() {
+                            crate::update::restart();
+                        }
+                    }
+                    Upd::Checking | Upd::Installing(_) => {
+                        ui.spinner();
+                    }
+                    _ => {
+                        if ui.button("Check now").clicked() {
+                            self.run_update(ui.ctx(), None);
+                        }
+                    }
+                });
+            });
+            if let Upd::Available(r) = &upd {
+                if !r.notes.trim().is_empty() {
+                    ui.label(RichText::new(r.notes.trim()).small().color(MUTED));
+                }
+            }
+            toggle_row(ui, &mut s.check_updates, "Check for updates at start", "Asks GitHub for the latest release. Nothing is installed without your click.");
         });
 
         section(ui, "Network", |ui| {

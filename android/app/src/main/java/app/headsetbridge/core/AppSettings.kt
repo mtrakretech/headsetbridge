@@ -49,10 +49,16 @@ class AppSettings(context: Context) {
     fun setForwardNotifications(v: Boolean) { _forward.value = v; prefs.edit().putBoolean(FORWARD, v).apply() }
     fun setSilenceAll(v: Boolean) { _silenceAll.value = v; prefs.edit().putBoolean(SILENCE_ALL, v).apply() }
     fun setPcAudio(v: Boolean) { _pcAudio.value = v; prefs.edit().putBoolean(PC_AUDIO, v).apply() }
+    private val _checkUpdates = MutableStateFlow(prefs.getBoolean(CHECK_UPDATES, true))
+    /** Look for a new version on GitHub when the app opens. */
+    val checkUpdates: StateFlow<Boolean> = _checkUpdates
+    fun setCheckUpdates(v: Boolean) { _checkUpdates.value = v; prefs.edit().putBoolean(CHECK_UPDATES, v).apply() }
+
     fun setAccent(v: Int) { _accent.value = v; prefs.edit().putInt(ACCENT, v).apply() }
 
     private companion object {
         const val PRIVACY = "privacy_mode"
+        const val CHECK_UPDATES = "check_updates"
         const val PAUSE = "pause_when_pc_plays"
         const val AUTO = "auto_connect"
         const val VOLUME = "remote_volume"

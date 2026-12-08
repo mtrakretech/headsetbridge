@@ -1,0 +1,158 @@
+//! Updates from GitHub releases: check the latest release, download this app's binary,
+//! verify it against the release's SHA256SUMS and swap it in.
+
+use std::io::Read;
+
+/// Where releases are published.
+pub const REPO: &str = "mtrakretech/headsetbridge";
+/// This app's asset in each release.
+pub const ASSET: &str = "hb-desktop-linux-x86_64";
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const MAX_BINARY: u64 = 200 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    pub notes: String,
+    pub binary_url: String,
+    pub sums_url: String,
+}
+
+/// "v1.2.3" or "1.2.3" → (1, 2, 3).
+pub fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.trim().trim_start_matches('v').split('.').map(|x| x.parse::<u32>().ok());
+    let r = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(r)
+}
+
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    matches!((parse_version(latest), parse_version(current)), (Some(l), Some(c)) if l > c)
+}
+
+/// HTTPS on GitHub's own hosts only.
+pub fn trusted_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split('/').next().unwrap_or("");
+    host == "github.com" || host == "api.github.com" || host.ends_with(".githubusercontent.com")
+}
+
+/// The fields we need from GitHub's "latest release" JSON.
+pub fn parse_release(json: &str) -> Option<Release> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let tag = v["tag_name"].as_str()?;
+    let assets = v["assets"].as_array()?;
+    let url = |name: &str| {
+        assets.iter().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string)
+    };
+    Some(Release {
+        version: tag.trim_start_matches('v').to_string(),
+        notes: v["body"].as_str().unwrap_or("").to_string(),
+        binary_url: url(ASSET)?,
+        sums_url: url("SHA256SUMS")?,
+    })
+}
+
+/// The SHA-256 a `sha256sum`-style file lists for `name`, lowercase.
+pub fn sum_for(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let mut p = l.split_whitespace();
+        let (hash, file) = (p.next()?, p.next()?);
+        (file.trim_start_matches('*') == name).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if !trusted_url(url) {
+        return Err(format!("refusing to download from {url}"));
+    }
+    let mut resp = ureq::get(url)
+        .header("User-Agent", "HeadsetBridge-updater")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(404) => "no release published yet".to_string(),
+            e => e.to_string(),
+        })?;
+    let mut out = Vec::new();
+    resp.body_mut().as_reader().take(limit).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The latest release, if it is newer than this build.
+pub fn check() -> Result<Option<Release>, String> {
+    let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 1024 * 1024)?;
+    let r = parse_release(&String::from_utf8_lossy(&body)).ok_or("release has no Linux build")?;
+    Ok(is_newer(&r.version, CURRENT).then_some(r))
+}
+
+/// Downloads, verifies and replaces the running binary. Takes effect after a restart.
+pub fn install(r: &Release) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let sums = String::from_utf8_lossy(&get(&r.sums_url, 64 * 1024)?).to_string();
+    let want = sum_for(&sums, ASSET).ok_or("release has no checksum for the Linux build")?;
+    let bin = get(&r.binary_url, MAX_BINARY)?;
+    let got = format!("{:x}", Sha256::digest(&bin));
+    if got != want {
+        return Err("download is damaged (checksum mismatch); nothing changed".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tmp = exe.with_extension("new");
+    std::fs::write(&tmp, &bin).map_err(|e| format!("cannot write next to {}: {e}", exe.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    // Renaming over a running binary is fine on Linux: this process keeps the old file.
+    std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Starts the (new) binary and exits this one.
+pub fn restart() -> ! {
+    crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+    std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RELEASE: &str = r#"{"tag_name":"v0.3.1","body":"Faster pairing","assets":[
+        {"name":"HeadsetBridge-0.3.1.apk","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/HeadsetBridge-0.3.1.apk"},
+        {"name":"hb-desktop-linux-x86_64","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/hb-desktop-linux-x86_64"},
+        {"name":"SHA256SUMS","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/SHA256SUMS"}]}"#;
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert_eq!(parse_version("v0.10.2"), Some((0, 10, 2)));
+        assert_eq!(parse_version("1.2"), None);
+        assert!(is_newer("v0.10.0", "0.9.9"));
+        assert!(!is_newer("v0.1.0", "0.1.0"));
+        assert!(!is_newer("garbage", "0.1.0"));
+    }
+
+    #[test]
+    fn release_gives_binary_and_checksum_urls() {
+        let r = parse_release(RELEASE).unwrap();
+        assert_eq!(r.version, "0.3.1");
+        assert_eq!(r.notes, "Faster pairing");
+        assert!(r.binary_url.ends_with("/hb-desktop-linux-x86_64"));
+        assert!(r.sums_url.ends_with("/SHA256SUMS"));
+    }
+
+    #[test]
+    fn checksum_is_found_by_file_name() {
+        let sums = "abc123  HeadsetBridge-0.3.1.apk\nDEF456 *hb-desktop-linux-x86_64\n";
+        assert_eq!(sum_for(sums, "hb-desktop-linux-x86_64"), Some("def456".into()));
+        assert_eq!(sum_for(sums, "missing"), None);
+    }
+
+    #[test]
+    fn only_github_downloads_are_trusted() {
+        assert!(trusted_url("https://github.com/o/r/releases/download/v1/x"));
+        assert!(trusted_url("https://objects.githubusercontent.com/abc"));
+        assert!(!trusted_url("http://github.com/o/r/x"));
+        assert!(!trusted_url("https://github.com.evil.io/x"));
+    }
+}

@@ -1,0 +1,62 @@
+# Builds both apps for a version tag (v1.2.3) and publishes a GitHub release with
+# SHA256SUMS. The apps' updaters read this release and verify downloads against it.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions match the tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          test "$(cat VERSION)" = "$v"
+          grep -q "^version = \"$v\"" desktop/Cargo.toml
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Tests
+        run: cargo test --release --workspace
+
+      - name: Linux app
+        run: |
+          cargo build --release -p hb-desktop
+          mkdir -p dist
+          cp target/release/hb-desktop dist/hb-desktop-linux-x86_64
+
+      - name: Phone app (signed)
+        env:
+          HB_KEYSTORE_B64: ${{ secrets.HB_KEYSTORE_B64 }}
+          HB_KEYSTORE_PASSWORD: ${{ secrets.HB_KEYSTORE_PASSWORD }}
+          HB_KEY_ALIAS: headsetbridge
+        run: |
+          cargo install cargo-ndk --locked
+          echo "$HB_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export HB_KEYSTORE="$RUNNER_TEMP/release.jks"
+          (cd android && ./gradlew --no-daemon assembleRelease)
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/HeadsetBridge-${GITHUB_REF_NAME#v}.apk"
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "HeadsetBridge $GITHUB_REF_NAME" --generate-notes

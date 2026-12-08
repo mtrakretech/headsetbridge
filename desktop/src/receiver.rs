@@ -325,6 +325,7 @@ async fn run(
                     ReceiverEvent::Notify { fp, id, app, title, text, call } => {
                         let key = format!("{}:{id}", fp.to_hex());
                         let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
+                        eprintln!("notify: {app} from {phone} (call: {call})");
                         let receiving = share.targets.contains(&fp);
                         if call {
                             if settings.ring_on_calls && !receiving {
