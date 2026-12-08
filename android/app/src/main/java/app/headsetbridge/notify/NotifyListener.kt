@@ -59,7 +59,17 @@ class NotifyListener : NotificationListenerService() {
             title = title,
             text = text,
         )
+        if (NotificationFilter.isCall(n.category)) {
+            val incoming = NotificationFilter.isIncomingCall(n.category, n.extras.getInt(NotificationFilter.EXTRA_CALL_TYPE, 0), n.fullScreenIntent != null)
+            if (!incoming) {
+                // Answered or outgoing: the PC stops ringing and drops the alert.
+                if (forwarded.remove(sbn.key)) CoreBridge.notifyRemoved(sbn.key)
+                return
+            }
+        }
         if (!NotificationFilter.shouldForward(info)) return
+        val onlyOnce = n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0
+        if (NotificationFilter.isSilentUpdate(sbn.key in forwarded, onlyOnce)) return
         forwarded += sbn.key
         CoreBridge.notify(sbn.key, appLabel(sbn.packageName), title, text, NotificationFilter.isCall(n.category))
     }

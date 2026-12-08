@@ -39,4 +39,21 @@ class NotificationFilterTest {
         assertTrue(NotificationFilter.isCall(Notification.CATEGORY_CALL))
         assertFalse(NotificationFilter.isCall(Notification.CATEGORY_MESSAGE))
     }
+
+    @Test
+    fun onlyIncomingCallsRing() {
+        val call = Notification.CATEGORY_CALL
+        assertTrue(NotificationFilter.isIncomingCall(call, NotificationFilter.CALL_TYPE_INCOMING, hasFullScreen = false))
+        assertFalse("answered call", NotificationFilter.isIncomingCall(call, NotificationFilter.CALL_TYPE_ONGOING, hasFullScreen = true))
+        assertTrue("older dialers: full-screen intent means ringing", NotificationFilter.isIncomingCall(call, 0, hasFullScreen = true))
+        assertFalse(NotificationFilter.isIncomingCall(call, 0, hasFullScreen = false))
+        assertFalse(NotificationFilter.isIncomingCall(Notification.CATEGORY_MESSAGE, NotificationFilter.CALL_TYPE_INCOMING, hasFullScreen = true))
+    }
+
+    @Test
+    fun silentUpdatesAreNotForwardedAgain() {
+        assertTrue(NotificationFilter.isSilentUpdate(alreadyForwarded = true, onlyAlertOnce = true))
+        assertFalse("first post always goes", NotificationFilter.isSilentUpdate(alreadyForwarded = false, onlyAlertOnce = true))
+        assertFalse(NotificationFilter.isSilentUpdate(alreadyForwarded = true, onlyAlertOnce = false))
+    }
 }

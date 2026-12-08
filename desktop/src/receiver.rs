@@ -316,8 +316,19 @@ async fn run(
                                 alerts.send(Alert::Ring(key.clone()));
                             }
                             state.lock().unwrap().ringing = Some((fp, title.clone()));
-                        } else if settings.notify_sound && !receiving {
-                            alerts.send(Alert::Chime);
+                        } else {
+                            // The same notification turned into a non-call (answered): stop ringing.
+                            alerts.send(Alert::StopRing(key.clone()));
+                            {
+                                let mut st = state.lock().unwrap();
+                                let was_call = st.notes.list().iter().any(|n| n.fp == fp && n.id == id && n.call);
+                                if was_call && st.ringing.as_ref().is_some_and(|(f, _)| *f == fp) {
+                                    st.ringing = None;
+                                }
+                            }
+                            if settings.notify_sound && !receiving {
+                                alerts.send(Alert::Chime);
+                            }
                         }
                         if settings.notify_desktop {
                             let head = if call { format!("Incoming call · {phone}") } else { format!("{app} · {phone}") };
@@ -493,6 +504,33 @@ fn now_playing_msg(np: &NowPlaying) -> ControlMsg {
     ControlMsg::NowPlaying { app: np.app.clone(), title: np.title.clone(), artist: np.artist.clone(), playing: np.playing }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ShareStep {
+    StartCapture,
+    SendStart,
+    SendStop,
+    StopCapture,
+}
+
+/// What to do when phone `fp` asks to start (`on`) or stop hearing the PC. A repeated start
+/// still re-sends `PcStreamStart`: after a reconnect the phone's new session needs it.
+fn share_steps(targets: &mut HashSet<Fingerprint>, capturing: bool, fp: Fingerprint, on: bool) -> Vec<ShareStep> {
+    let mut steps = Vec::new();
+    if on {
+        if !capturing {
+            steps.push(ShareStep::StartCapture);
+        }
+        targets.insert(fp);
+        steps.push(ShareStep::SendStart);
+    } else if targets.remove(&fp) {
+        steps.push(ShareStep::SendStop);
+        if targets.is_empty() && capturing {
+            steps.push(ShareStep::StopCapture);
+        }
+    }
+    steps
+}
+
 /// PC sound shared to phones: one capture feeds every phone that asked for it.
 #[derive(Default)]
 struct PcShare {
@@ -503,23 +541,25 @@ struct PcShare {
 
 impl PcShare {
     fn set(&mut self, fp: Fingerprint, on: bool, server: &ReceiverServer, dg: &mpsc::UnboundedSender<Bytes>, settings: &Settings, dir: &std::path::Path) {
-        if on && !self.targets.contains(&fp) {
-            if self.capture.is_none() {
-                let tx = dg.clone();
-                match PcCapture::start(move |b| {
-                    let _ = tx.send(b);
-                }) {
-                    Ok(c) => self.capture = Some(c),
-                    Err(e) => return eprintln!("PC capture: {e}"),
+        for step in share_steps(&mut self.targets, self.capture.is_some(), fp, on) {
+            match step {
+                ShareStep::StartCapture => {
+                    let tx = dg.clone();
+                    match PcCapture::start(move |b| {
+                        let _ = tx.send(b);
+                    }) {
+                        Ok(c) => self.capture = Some(c),
+                        Err(e) => {
+                            eprintln!("PC capture: {e}");
+                            self.targets.remove(&fp);
+                            break;
+                        }
+                    }
                 }
+                ShareStep::SendStart => server.send_to(fp, ControlMsg::PcStreamStart { config: crate::pc_capture::config() }),
+                ShareStep::SendStop => server.send_to(fp, ControlMsg::PcStreamStop),
+                ShareStep::StopCapture => self.capture = None,
             }
-            self.targets.insert(fp);
-            server.send_to(fp, ControlMsg::PcStreamStart { config: crate::pc_capture::config() });
-        } else if !on && self.targets.remove(&fp) {
-            server.send_to(fp, ControlMsg::PcStreamStop);
-        }
-        if self.targets.is_empty() {
-            self.capture = None;
         }
         self.apply_mute(settings, dir);
     }
@@ -689,4 +729,34 @@ fn spawn_pipeline(
         })
         .expect("spawn pipeline thread");
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fp(b: u8) -> Fingerprint {
+        Fingerprint([b; 32])
+    }
+
+    #[test]
+    fn first_request_starts_capture_and_stream() {
+        let mut t = HashSet::new();
+        assert_eq!(share_steps(&mut t, false, fp(1), true), vec![ShareStep::StartCapture, ShareStep::SendStart]);
+        assert!(t.contains(&fp(1)));
+    }
+
+    #[test]
+    fn re_request_after_reconnect_resends_start() {
+        let mut t = HashSet::from([fp(1)]);
+        assert_eq!(share_steps(&mut t, true, fp(1), true), vec![ShareStep::SendStart], "the new connection needs PcStreamStart");
+    }
+
+    #[test]
+    fn last_listener_leaving_stops_capture() {
+        let mut t = HashSet::from([fp(1), fp(2)]);
+        assert_eq!(share_steps(&mut t, true, fp(1), false), vec![ShareStep::SendStop]);
+        assert_eq!(share_steps(&mut t, true, fp(2), false), vec![ShareStep::SendStop, ShareStep::StopCapture]);
+        assert_eq!(share_steps(&mut t, false, fp(3), false), vec![], "stopping a non-listener does nothing");
+    }
 }

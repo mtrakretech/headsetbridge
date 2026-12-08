@@ -176,6 +176,11 @@ fn run(rx: mpsc::Receiver<Alert>) {
     }
 }
 
+/// Notification servers may render a markup subset in the body: phone text is shown as-is.
+pub fn escape_markup(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// Desktop notifications over `org.freedesktop.Notifications`. Fails soft without a bus.
 struct Notifier {
     conn: Option<zbus::blocking::Connection>,
@@ -200,7 +205,7 @@ impl Notifier {
             "/org/freedesktop/Notifications",
             Some("org.freedesktop.Notifications"),
             "Notify",
-            &("HeadsetBridge", replaces, "phone", title, body, actions, hints, timeout),
+            &("HeadsetBridge", replaces, "phone", title, escape_markup(body), actions, hints, timeout),
         );
         match reply.and_then(|m| m.body().deserialize::<u32>()) {
             Ok(id) => {
@@ -251,6 +256,12 @@ mod tests {
         assert!(peak(&r[at(0.05)..at(0.35)]) > 3000, "first ring");
         assert!(peak(&r[at(0.65)..at(0.95)]) > 3000, "second ring");
         assert_eq!(peak(&r[at(1.05)..]), 0, "quiet gap");
+    }
+
+    #[test]
+    fn notification_text_is_escaped() {
+        assert_eq!(escape_markup("a < b & <b>x</b>"), "a &lt; b &amp; &lt;b&gt;x&lt;/b&gt;");
+        assert_eq!(escape_markup("plain"), "plain");
     }
 
     #[test]
