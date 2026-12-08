@@ -1,0 +1,75 @@
+//! Desktop settings, persisted as JSON in the user's config dir.
+
+use hb_core::audio::LatencyMode;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_PORT: u16 = 47820;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub port: u16,
+    /// Keyed by phone fingerprint hex; 0.0..=1.5.
+    pub volume_per_phone: HashMap<String, f32>,
+    pub latency_mode: LatencyMode,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { port: DEFAULT_PORT, volume_per_phone: HashMap::new(), latency_mode: LatencyMode::Balanced }
+    }
+}
+
+impl Settings {
+    /// Missing or unreadable settings fall back to defaults.
+    pub fn load(path: &Path) -> Settings {
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+    }
+}
+
+/// `~/.config/headsetbridge` on Linux (settings, identity, trusted devices).
+pub fn config_dir() -> PathBuf {
+    directories::ProjectDirs::from("app", "headsetbridge", "HeadsetBridge")
+        .map(|d| d.config_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".headsetbridge"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hb_core::audio::LatencyMode;
+
+    #[test]
+    fn settings_defaults_and_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = Settings::load(&path);
+        assert_eq!(s.port, 47820);
+        assert_eq!(s.latency_mode, LatencyMode::Balanced);
+        assert!(s.volume_per_phone.is_empty());
+        let mut s = s;
+        s.volume_per_phone.insert("abcd".into(), 0.5);
+        s.latency_mode = LatencyMode::Low;
+        s.save(&path).unwrap();
+        let back = Settings::load(&path);
+        assert_eq!(back.volume_per_phone.get("abcd"), Some(&0.5));
+        assert_eq!(back.latency_mode, LatencyMode::Low);
+    }
+
+    #[test]
+    fn corrupt_settings_fall_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(Settings::load(&path).port, 47820);
+    }
+}

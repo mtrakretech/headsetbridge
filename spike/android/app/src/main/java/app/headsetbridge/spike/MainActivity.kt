@@ -53,7 +53,8 @@ class MainActivity : Activity() {
     private fun playClick() = thread {
         val rate = 48000
         val n = rate / 200 // 5 ms click
-        val pcm = ShortArray(n * 2) { (if ((it / 2) % 2 == 0) 32000 else -32000).toShort() }
+        // 1 kHz square burst: survives the capture path (a Nyquist-rate square would be filtered out)
+        val pcm = ShortArray(n * 2) { (if (((it / 2) / 24) % 2 == 0) 32000 else -32000).toShort() }
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
