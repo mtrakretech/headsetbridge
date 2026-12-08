@@ -15,7 +15,7 @@ fn main() -> std::io::Result<()> {
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     eprintln!("spike-rx listening on udp/{port}");
     let mut player = Command::new("pw-play")
-        .args(["--format", "s16", "--rate", "48000", "--channels", "2", "--latency", "10ms", "--media-role", "Music", "-"])
+        .args(["--raw", "--format", "s16", "--rate", "48000", "--channels", "2", "--latency", "10ms", "--media-role", "Music", "-"])
         .stdin(Stdio::piped())
         .spawn()?;
     let mut out = player.stdin.take().unwrap();
