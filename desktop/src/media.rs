@@ -7,11 +7,41 @@ use std::time::{Duration, Instant};
 /// A phone must stay quiet this long before we resume what we paused.
 pub const RESUME_AFTER: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Player {
     /// D-Bus name, e.g. `org.mpris.MediaPlayer2.firefox.instance_1_42`.
     pub bus: String,
     pub playing: bool,
+    pub title: String,
+    pub artist: String,
+}
+
+/// What a player shows, for the other side's "now playing" card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NowPlaying {
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
+/// "org.mpris.MediaPlayer2.firefox.instance_1_42" → "Firefox".
+pub fn app_from_bus(bus: &str) -> String {
+    let rest = bus.strip_prefix(MPRIS_PREFIX).unwrap_or(bus);
+    let name = rest.split('.').next().unwrap_or(rest);
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// The player a media button should go to: the first one playing, else the first one.
+pub fn pick_active(players: &[Player]) -> Option<&Player> {
+    players.iter().find(|p| p.playing).or_else(|| players.first())
+}
+
+impl Player {
+    pub fn now_playing(&self) -> NowPlaying {
+        NowPlaying { app: app_from_bus(&self.bus), title: self.title.clone(), artist: self.artist.clone(), playing: self.playing }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,9 +131,26 @@ impl Mpris {
                     .deserialize::<zbus::zvariant::OwnedValue>()
                     .ok()?;
                 let status: String = status.try_into().ok()?;
-                Some(Player { playing: status == "Playing", bus })
+                let (title, artist) = metadata(c, &bus);
+                Some(Player { playing: status == "Playing", bus, title, artist })
             })
             .collect()
+    }
+
+    /// Presses a media button on the active player.
+    pub fn command(&self, cmd: hb_core::proto::MediaCmd) {
+        use hb_core::proto::MediaCmd;
+        let Some(c) = &self.conn else { return };
+        let players = self.players();
+        let Some(p) = pick_active(&players) else { return };
+        let method = match cmd {
+            MediaCmd::PlayPause => "PlayPause",
+            MediaCmd::Next => "Next",
+            MediaCmd::Previous => "Previous",
+        };
+        if let Err(e) = c.call_method(Some(p.bus.as_str()), "/org/mpris/MediaPlayer2", Some(PLAYER_IFACE), method, &()) {
+            eprintln!("media: {method}: {e}");
+        }
     }
 
     pub fn apply(&self, action: &Action) {
@@ -118,12 +165,30 @@ impl Mpris {
     }
 }
 
+/// Title and artist from a player's `Metadata`; empty when the player gives none.
+fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String) {
+    use zbus::zvariant::OwnedValue;
+    let Ok(reply) = c.call_method(Some(bus), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER_IFACE, "Metadata")) else {
+        return Default::default();
+    };
+    let Ok(v) = reply.body().deserialize::<OwnedValue>() else { return Default::default() };
+    let Ok(map) = std::collections::HashMap::<String, OwnedValue>::try_from(v) else { return Default::default() };
+    let title = map.get("xesam:title").and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
+    let artist = map
+        .get("xesam:artist")
+        .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
+        .map(|a| a.join(", "))
+        .unwrap_or_default();
+    (title, artist)
+}
+
 /// Background thread: every 300 ms, read players, apply auto-pause, report PC playback.
 pub fn spawn_watcher(
     state: std::sync::Arc<std::sync::Mutex<crate::receiver::HubState>>,
     cmds: tokio::sync::mpsc::UnboundedSender<crate::receiver::HubCmd>,
     repaint: std::sync::Arc<dyn Fn() + Send + Sync>,
-) {
+) -> std::sync::mpsc::Sender<hb_core::proto::MediaCmd> {
+    let (media_tx, media_rx) = std::sync::mpsc::channel::<hb_core::proto::MediaCmd>();
     std::thread::Builder::new()
         .name("media-watch".into())
         .spawn(move || {
@@ -134,15 +199,26 @@ pub fn spawn_watcher(
             }
             let mut policy = AutoPause::default();
             let mut last_pc = false;
+            let mut last_np: Option<NowPlaying> = None;
             loop {
-                std::thread::sleep(Duration::from_millis(300));
+                // A media button wakes us at once; otherwise poll every 300 ms.
+                if let Ok(cmd) = media_rx.recv_timeout(Duration::from_millis(300)) {
+                    mpris.command(cmd);
+                }
                 let (enabled, phone_playing) = {
                     let st = state.lock().unwrap();
-                    (st.settings.pause_pc_media, st.phones.values().any(|p| p.playing() && !p.muted))
+                    (st.settings.pause_pc_media, st.phones.values().any(|p| p.playing() && !p.muted && !p.receiving_pc))
                 };
                 let players = mpris.players();
                 for a in policy.tick(enabled, phone_playing, &players, Instant::now()) {
                     mpris.apply(&a);
+                }
+                let np = pick_active(&players).map(|p| p.now_playing());
+                if np != last_np {
+                    last_np = np.clone();
+                    if cmds.send(crate::receiver::HubCmd::PcNowPlaying(np)).is_err() {
+                        return;
+                    }
                 }
                 let pc = policy.pc_playing(&players);
                 if pc != last_pc {
@@ -155,6 +231,7 @@ pub fn spawn_watcher(
             }
         })
         .expect("spawn media thread");
+    media_tx
 }
 
 #[cfg(test)]
@@ -162,7 +239,22 @@ mod tests {
     use super::*;
 
     fn p(bus: &str, playing: bool) -> Player {
-        Player { bus: bus.into(), playing }
+        Player { bus: bus.into(), playing, ..Default::default() }
+    }
+
+    #[test]
+    fn app_name_from_bus() {
+        assert_eq!(app_from_bus("org.mpris.MediaPlayer2.firefox.instance_1_42"), "Firefox");
+        assert_eq!(app_from_bus("org.mpris.MediaPlayer2.spotify"), "Spotify");
+        assert_eq!(app_from_bus("org.mpris.MediaPlayer2.vlc"), "Vlc");
+    }
+
+    #[test]
+    fn active_player_prefers_playing() {
+        let players = [p("a", false), p("b", true), p("c", true)];
+        assert_eq!(pick_active(&players).unwrap().bus, "b");
+        assert_eq!(pick_active(&[p("a", false)]).unwrap().bus, "a");
+        assert!(pick_active(&[]).is_none());
     }
 
     #[test]

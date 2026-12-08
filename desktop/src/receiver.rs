@@ -1,14 +1,19 @@
 //! Runs the ReceiverServer and one audio pipeline thread per streaming phone.
 
+use crate::alerts::{Alert, Alerts};
 use crate::drift::DriftCorrector;
+use crate::media::NowPlaying;
+use crate::notes::{Note, Notes};
+use crate::pc_capture::{PcCapture, SinkMute};
 use crate::player::PwPlayer;
 use crate::settings::Settings;
 use hb_core::audio::{AudioConfig, JitterBuffer, LatencyMode, OpusDecoder, Pop};
 use hb_core::identity::{DeviceIdentity, Fingerprint};
-use hb_core::proto::{AudioPacket, ControlMsg};
+use bytes::Bytes;
+use hb_core::proto::{AudioPacket, ControlMsg, MediaCmd};
 use hb_core::session::{ReceiverEvent, ReceiverServer};
 use hb_core::trust::TrustStore;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -47,9 +52,34 @@ pub struct PhoneView {
     /// Peak of recently played audio, 0.0–1.0 (after volume).
     pub level: f32,
     pub last_packet: Option<Instant>,
+    /// Connected to this PC (streaming or not).
+    pub online: bool,
+    /// Battery percent and charging, as last reported.
+    pub battery: Option<(u8, bool)>,
+    /// What the phone's media player shows.
+    pub now_playing: Option<NowPlaying>,
+    /// This phone is receiving the PC's sound (its own stream is muted here meanwhile).
+    pub receiving_pc: bool,
 }
 
 impl PhoneView {
+    fn new(name: String, volume: f32, muted: bool) -> Self {
+        Self {
+            name,
+            streaming: false,
+            volume,
+            muted,
+            buffer_ms: 0,
+            last_latency_ms: None,
+            level: 0.0,
+            last_packet: None,
+            online: false,
+            battery: None,
+            now_playing: None,
+            receiving_pc: false,
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.streaming && self.last_packet.is_some_and(|t| t.elapsed() < PLAYING_WINDOW)
     }
@@ -72,6 +102,11 @@ pub struct HubState {
     /// The PC's own media is playing.
     pub pc_playing: bool,
     pub pc_name: String,
+    /// What the PC's own media player shows.
+    pub pc_now_playing: Option<NowPlaying>,
+    pub notes: Notes,
+    /// An incoming call ringing in the headset: (phone, caller).
+    pub ringing: Option<(Fingerprint, String)>,
 }
 
 pub enum HubCmd {
@@ -85,6 +120,14 @@ pub enum HubCmd {
     Settings(Settings),
     /// From the media thread: the PC's own media started or stopped.
     PcAudio(bool),
+    /// From the media thread: what the PC's player shows changed.
+    PcNowPlaying(Option<NowPlaying>),
+    /// Press a media button on a phone's player.
+    PhoneMedia(Fingerprint, MediaCmd),
+    /// Start/stop sending the PC's sound to a phone.
+    PcToPhone(Fingerprint, bool),
+    StopRinging,
+    ClearNotes,
 }
 
 struct PipelineHandle {
@@ -104,8 +147,8 @@ impl Hub {
     pub fn start(settings: Settings, auto_approve: bool, repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
         let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name(), ..Default::default() }));
         let (tx, rx) = mpsc::unbounded_channel();
-        crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
-        tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint));
+        let media = crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
+        tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint, media));
         Hub { state, cmds: tx }
     }
 }
@@ -120,8 +163,11 @@ async fn run(
     mut settings: Settings,
     auto_approve: bool,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    media: std::sync::mpsc::Sender<MediaCmd>,
 ) {
     let dir = crate::settings::config_dir();
+    crate::pc_capture::recover_stale_mute(&dir);
+    let alerts = Alerts::start();
     let id = match DeviceIdentity::load_or_create(&dir, &pc_name()) {
         Ok(id) => id,
         Err(e) => return fail(&state, &repaint, format!("identity: {e}")),
@@ -149,6 +195,11 @@ async fn run(
     let mut pipelines: HashMap<Fingerprint, PipelineHandle> = HashMap::new();
     let settings_path = dir.join("settings.json");
     let mut pc_playing = false;
+    let mut pc_np: Option<NowPlaying> = None;
+    // Latest connection id per online phone; an older connection's Offline is ignored.
+    let mut online: HashMap<Fingerprint, u64> = HashMap::new();
+    let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
+    let mut share = PcShare::default();
 
     loop {
         tokio::select! {
@@ -180,7 +231,16 @@ async fn run(
                         let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, effective(volume, muted), state.clone(), repaint.clone());
                         handle.conn = conn;
                         pipelines.insert(fp, handle);
-                        state.lock().unwrap().phones.insert(fp, PhoneView { name, streaming: true, volume, muted, buffer_ms: 0, last_latency_ms: None, level: 0.0, last_packet: None });
+                        {
+                            let mut st = state.lock().unwrap();
+                            let v = st.phones.entry(fp).or_insert_with(|| PhoneView::new(name.clone(), volume, muted));
+                            v.name = name;
+                            v.streaming = true;
+                            v.online = true;
+                            v.last_packet = None;
+                        }
+                        // Re-applies the echo rule (muted here while it receives PC sound).
+                        set_volume(fp, None, None, &mut settings, &pipelines, &state);
                         server.send_to(fp, ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
                     }
                     ReceiverEvent::PhoneDisconnected { fp, conn } => {
@@ -209,10 +269,102 @@ async fn run(
                         set_volume(fp, None, Some(muted), &mut settings, &pipelines, &state);
                         let _ = settings.save(&settings_path);
                     }
-                    // Phase 3 Task 2 routes these.
-                    _ => {}
+                    ReceiverEvent::PhoneOnline { fp, conn, name } => {
+                        online.insert(fp, conn);
+                        let hex = fp.to_hex();
+                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+                        let muted = settings.muted_phones.contains(&hex);
+                        {
+                            let mut st = state.lock().unwrap();
+                            let v = st.phones.entry(fp).or_insert_with(|| PhoneView::new(name.clone(), volume, muted));
+                            v.name = name;
+                            v.online = true;
+                        }
+                        server.send_to(fp, ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
+                        if let Some(np) = &pc_np {
+                            server.send_to(fp, now_playing_msg(np));
+                        }
+                    }
+                    ReceiverEvent::PhoneOffline { fp, conn } => {
+                        if online.get(&fp) != Some(&conn) {
+                            continue;
+                        }
+                        online.remove(&fp);
+                        share.set(fp, false, &server, &dg_tx, &settings, &dir);
+                        if let Some(p) = pipelines.remove(&fp) {
+                            p.stop.store(true, Ordering::Relaxed);
+                        }
+                        let mut st = state.lock().unwrap();
+                        if st.ringing.as_ref().is_some_and(|(f, _)| *f == fp) {
+                            st.ringing = None;
+                            alerts.send(Alert::StopAll);
+                        }
+                        if let Some(v) = st.phones.get_mut(&fp) {
+                            v.online = false;
+                            v.streaming = false;
+                            v.receiving_pc = false;
+                            v.level = 0.0;
+                            v.now_playing = None;
+                        }
+                    }
+                    ReceiverEvent::Notify { fp, id, app, title, text, call } => {
+                        let key = format!("{}:{id}", fp.to_hex());
+                        let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
+                        let receiving = share.targets.contains(&fp);
+                        if call {
+                            if settings.ring_on_calls && !receiving {
+                                alerts.send(Alert::Ring(key.clone()));
+                            }
+                            state.lock().unwrap().ringing = Some((fp, title.clone()));
+                        } else if settings.notify_sound && !receiving {
+                            alerts.send(Alert::Chime);
+                        }
+                        if settings.notify_desktop {
+                            let head = if call { format!("Incoming call · {phone}") } else { format!("{app} · {phone}") };
+                            let body = if text.is_empty() { title.clone() } else { format!("{title}\n{text}") };
+                            alerts.send(Alert::Show { key, title: head, body, urgent: call });
+                        }
+                        state.lock().unwrap().notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now() });
+                    }
+                    ReceiverEvent::NotifyRemoved { fp, id } => {
+                        let key = format!("{}:{id}", fp.to_hex());
+                        alerts.send(Alert::StopRing(key.clone()));
+                        alerts.send(Alert::Close(key));
+                        let mut st = state.lock().unwrap();
+                        let was_call = st.notes.list().iter().any(|n| n.fp == fp && n.id == id && n.call);
+                        if was_call && st.ringing.as_ref().is_some_and(|(f, _)| *f == fp) {
+                            st.ringing = None;
+                        }
+                        st.notes.remove(fp, &id);
+                    }
+                    ReceiverEvent::NowPlaying { fp, app, title, artist, playing } => {
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.now_playing = (!title.is_empty() || playing).then_some(NowPlaying { app, title, artist, playing });
+                        }
+                    }
+                    ReceiverEvent::Battery { fp, percent, charging } => {
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.battery = Some((percent, charging));
+                        }
+                    }
+                    ReceiverEvent::MediaCommand { cmd, .. } => {
+                        let _ = media.send(cmd);
+                    }
+                    ReceiverEvent::RequestPcAudio { fp, on } => {
+                        share.set(fp, on, &server, &dg_tx, &settings, &dir);
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.receiving_pc = share.targets.contains(&fp);
+                        }
+                        set_volume(fp, None, None, &mut settings, &pipelines, &state);
+                    }
                 }
                 repaint();
+            }
+            Some(pkt) = dg_rx.recv() => {
+                for fp in &share.targets {
+                    server.send_datagram(*fp, pkt.clone());
+                }
+                continue;
             }
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { break };
@@ -259,6 +411,7 @@ async fn run(
                         let _ = settings.save(&settings_path);
                         state.lock().unwrap().settings = settings.clone();
                         apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
+                        share.apply_mute(&settings, &dir);
                         if pause_phone_changed {
                             server.broadcast(ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
                         }
@@ -268,6 +421,29 @@ async fn run(
                         state.lock().unwrap().pc_playing = playing;
                         server.broadcast(ControlMsg::PcAudio { playing: playing && settings.pause_phone_when_pc_plays });
                     }
+                    HubCmd::PcNowPlaying(np) => {
+                        server.broadcast(np.as_ref().map(now_playing_msg).unwrap_or(ControlMsg::NowPlaying {
+                            app: String::new(),
+                            title: String::new(),
+                            artist: String::new(),
+                            playing: false,
+                        }));
+                        state.lock().unwrap().pc_now_playing = np.clone();
+                        pc_np = np;
+                    }
+                    HubCmd::PhoneMedia(fp, cmd) => server.send_to(fp, ControlMsg::MediaCommand { cmd }),
+                    HubCmd::PcToPhone(fp, on) => {
+                        share.set(fp, on, &server, &dg_tx, &settings, &dir);
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.receiving_pc = share.targets.contains(&fp);
+                        }
+                        set_volume(fp, None, None, &mut settings, &pipelines, &state);
+                    }
+                    HubCmd::StopRinging => {
+                        alerts.send(Alert::StopAll);
+                        state.lock().unwrap().ringing = None;
+                    }
+                    HubCmd::ClearNotes => state.lock().unwrap().notes.clear(),
                 }
                 repaint();
             }
@@ -300,15 +476,63 @@ fn set_volume(
     }
     let v = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
     let m = settings.muted_phones.contains(&hex);
-    if let Some(p) = pipelines.get(&fp) {
-        p.volume.store(effective(v, m).to_bits(), Ordering::Relaxed);
-    }
     let mut st = state.lock().unwrap();
+    // A phone listening to the PC is silent here: its audio would loop back through the capture.
+    let receiving = st.phones.get(&fp).is_some_and(|v| v.receiving_pc);
+    if let Some(p) = pipelines.get(&fp) {
+        p.volume.store(effective(v, m || receiving).to_bits(), Ordering::Relaxed);
+    }
     if let Some(view) = st.phones.get_mut(&fp) {
         view.volume = v;
         view.muted = m;
     }
     st.settings = settings.clone();
+}
+
+fn now_playing_msg(np: &NowPlaying) -> ControlMsg {
+    ControlMsg::NowPlaying { app: np.app.clone(), title: np.title.clone(), artist: np.artist.clone(), playing: np.playing }
+}
+
+/// PC sound shared to phones: one capture feeds every phone that asked for it.
+#[derive(Default)]
+struct PcShare {
+    targets: HashSet<Fingerprint>,
+    capture: Option<PcCapture>,
+    mute: Option<SinkMute>,
+}
+
+impl PcShare {
+    fn set(&mut self, fp: Fingerprint, on: bool, server: &ReceiverServer, dg: &mpsc::UnboundedSender<Bytes>, settings: &Settings, dir: &std::path::Path) {
+        if on && !self.targets.contains(&fp) {
+            if self.capture.is_none() {
+                let tx = dg.clone();
+                match PcCapture::start(move |b| {
+                    let _ = tx.send(b);
+                }) {
+                    Ok(c) => self.capture = Some(c),
+                    Err(e) => return eprintln!("PC capture: {e}"),
+                }
+            }
+            self.targets.insert(fp);
+            server.send_to(fp, ControlMsg::PcStreamStart { config: crate::pc_capture::config() });
+        } else if !on && self.targets.remove(&fp) {
+            server.send_to(fp, ControlMsg::PcStreamStop);
+        }
+        if self.targets.is_empty() {
+            self.capture = None;
+        }
+        self.apply_mute(settings, dir);
+    }
+
+    /// The PC's own output is silenced exactly while it sends to some phone and the setting is on.
+    fn apply_mute(&mut self, settings: &Settings, dir: &std::path::Path) {
+        let want = !self.targets.is_empty() && settings.mute_pc_while_sending;
+        if want && self.mute.is_none() {
+            self.mute = Some(SinkMute::engage(dir));
+        } else if !want {
+            self.mute = None;
+        }
+    }
 }
 
 fn trusted_list(trust: &Arc<RwLock<TrustStore>>) -> Vec<(Fingerprint, String)> {
@@ -359,7 +583,7 @@ fn spawn_pipeline(
         .spawn(move || {
             let stream_name = format!("Phone audio — {name}");
             let node_name = format!("headsetbridge.{}", &fp.to_hex()[..8]);
-            let mut player = match PwPlayer::new(&stream_name, &node_name, &cfg) {
+            let mut player = match PwPlayer::new(&stream_name, &node_name, &cfg, "Music") {
                 Ok(p) => p,
                 Err(e) => return eprintln!("PipeWire: {e}"),
             };

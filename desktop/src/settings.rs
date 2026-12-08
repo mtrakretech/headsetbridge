@@ -24,6 +24,16 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Announce this PC on the network so phones find it automatically.
     pub discoverable: bool,
+    /// Show phone notifications as desktop notifications.
+    pub notify_desktop: bool,
+    /// Play a soft chime in the headset for phone notifications.
+    pub notify_sound: bool,
+    /// Ring in the headset while the phone has an incoming call.
+    pub ring_on_calls: bool,
+    /// While sending PC sound to a phone, silence the PC's own output.
+    pub mute_pc_while_sending: bool,
+    /// Accent color palette index (see `theme::ACCENTS`).
+    pub accent: usize,
 }
 
 impl Default for Settings {
@@ -37,6 +47,11 @@ impl Default for Settings {
             pause_phone_when_pc_plays: true,
             close_to_tray: true,
             discoverable: true,
+            notify_desktop: true,
+            notify_sound: true,
+            ring_on_calls: true,
+            mute_pc_while_sending: true,
+            accent: 0,
         }
     }
 }
@@ -93,6 +108,8 @@ mod tests {
         assert_eq!(s.latency_mode, LatencyMode::Low);
         assert!(s.pause_pc_media && s.pause_phone_when_pc_plays && s.close_to_tray && s.discoverable);
         assert!(s.muted_phones.is_empty());
+        assert!(s.notify_desktop && s.notify_sound && s.ring_on_calls && s.mute_pc_while_sending);
+        assert_eq!(s.accent, 0);
     }
 
     #[test]

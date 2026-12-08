@@ -25,7 +25,8 @@ pub struct PwPlayer {
 
 impl PwPlayer {
     /// `stream_name` is what users see in the volume mixer; `node_name` must be unique.
-    pub fn new(stream_name: &str, node_name: &str, cfg: &AudioConfig) -> Result<Self, String> {
+    /// `role` is the PipeWire media role ("Music", "Notification"…).
+    pub fn new(stream_name: &str, node_name: &str, cfg: &AudioConfig, role: &str) -> Result<Self, String> {
         let channels = cfg.channels as usize;
         let rate = cfg.sample_rate;
         let capacity = rate as usize * channels * RING_MS / 1000;
@@ -34,11 +35,11 @@ impl PwPlayer {
         let (quit_tx, quit_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let vol = volume.clone();
-        let (stream_name, node_name) = (stream_name.to_string(), node_name.to_string());
+        let (stream_name, node_name, role) = (stream_name.to_string(), node_name.to_string(), role.to_string());
         let thread = std::thread::Builder::new()
             .name(format!("pw-{node_name}"))
             .spawn(move || {
-                if let Err(e) = run_loop(&stream_name, &node_name, rate, channels, consumer, vol, quit_rx, &ready_tx) {
+                if let Err(e) = run_loop(&stream_name, &node_name, &role, rate, channels, consumer, vol, quit_rx, &ready_tx) {
                     let _ = ready_tx.send(Err(e));
                 }
             })
@@ -87,6 +88,7 @@ impl Drop for PwPlayer {
 fn run_loop(
     stream_name: &str,
     node_name: &str,
+    role: &str,
     rate: u32,
     channels: usize,
     mut consumer: rtrb::Consumer<i16>,
@@ -107,7 +109,7 @@ fn run_loop(
         stream_name,
         properties! {
             *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_ROLE => "Music",
+            *pw::keys::MEDIA_ROLE => role,
             *pw::keys::MEDIA_CATEGORY => "Playback",
             *pw::keys::MEDIA_NAME => stream_name,
             *pw::keys::APP_NAME => "HeadsetBridge",

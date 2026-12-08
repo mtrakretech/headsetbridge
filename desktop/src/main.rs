@@ -1,10 +1,13 @@
 //! HeadsetBridge desktop: receives phone audio and plays it through PipeWire.
+mod alerts;
 mod app;
 mod autostart;
 mod discovery;
 mod drift;
 mod icons;
 mod media;
+mod notes;
+mod pc_capture;
 mod player;
 mod receiver;
 mod settings;
@@ -30,6 +33,7 @@ fn main() {
             eprintln!("HeadsetBridge listening on UDP {}", hub.state.lock().unwrap().port);
             let _ = tokio::signal::ctrl_c().await;
         });
+        pc_capture::recover_stale_mute(&settings::config_dir());
         return;
     }
 
@@ -94,6 +98,7 @@ fn main() {
             Ok(Box::new(app::App::new(cc, hub, tray_ok, quitting)))
         }),
     );
+    pc_capture::recover_stale_mute(&settings::config_dir());
     if let Err(e) = result {
         eprintln!("window: {e}");
     }

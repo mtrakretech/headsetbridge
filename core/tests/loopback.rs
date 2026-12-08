@@ -38,7 +38,17 @@ fn addr(pc: &Pc) -> SocketAddr {
     format!("127.0.0.1:{}", pc.server.local_port()).parse().unwrap()
 }
 
+/// Next event, skipping connection presence (PhoneOnline/PhoneOffline).
 async fn next_event(pc: &mut Pc) -> ReceiverEvent {
+    loop {
+        match next_raw(pc).await {
+            ReceiverEvent::PhoneOnline { .. } | ReceiverEvent::PhoneOffline { .. } => continue,
+            e => return e,
+        }
+    }
+}
+
+async fn next_raw(pc: &mut Pc) -> ReceiverEvent {
     timeout(Duration::from_secs(10), pc.events.recv()).await.expect("event timeout").expect("events closed")
 }
 
@@ -401,4 +411,31 @@ async fn supervisor_resends_pc_audio_request_after_reconnect() {
         }
     }
     sup.shutdown();
+}
+
+/// Phase 3 Task 2: the PC learns when a paired phone is online even if it never streams,
+/// and when it leaves (so PC → phone audio and the sink mute can stop).
+#[tokio::test]
+async fn online_and_offline_events() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let s = pair(&mut pc, &phone).await;
+    let online_conn = loop {
+        match next_raw(&mut pc).await {
+            ReceiverEvent::PhoneOnline { fp, conn, name } => {
+                assert_eq!(fp, phone.fingerprint());
+                assert_eq!(name, "phone");
+                break conn;
+            }
+            _ => continue,
+        }
+    };
+    drop(s);
+    loop {
+        if let ReceiverEvent::PhoneOffline { fp, conn } = next_raw(&mut pc).await {
+            assert_eq!(fp, phone.fingerprint());
+            assert_eq!(conn, online_conn);
+            break;
+        }
+    }
 }

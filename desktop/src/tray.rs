@@ -85,6 +85,8 @@ impl ksni::Tray for Tray {
                     }
                     std::thread::spawn(|| {
                         std::thread::sleep(std::time::Duration::from_millis(800));
+                        // Unmute the PC if we muted it for "PC sound on phone".
+                        crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
                         std::process::exit(0);
                     });
                 }),

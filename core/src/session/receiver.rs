@@ -32,6 +32,10 @@ pub enum ReceiverEvent {
     PairingRequest { fp: Fingerprint, name: String, code: String },
     /// The pairing request for `fp` is over (phone left, timed out, or replaced): drop its prompt.
     PairingEnded { fp: Fingerprint },
+    /// A paired phone connected (whether or not it streams). `conn` matches `PhoneOffline`.
+    PhoneOnline { fp: Fingerprint, conn: u64, name: String },
+    /// Connection `conn` of phone `fp` closed.
+    PhoneOffline { fp: Fingerprint, conn: u64 },
     /// A paired phone started streaming. Packets arrive with their arrival time (µs).
     /// `conn` identifies this stream; the matching `PhoneDisconnected` carries the same value.
     PhoneConnected { fp: Fingerprint, conn: u64, name: String, config: AudioConfig, audio: mpsc::Receiver<(AudioPacket, u64)> },
@@ -205,6 +209,7 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ControlMsg>();
     inner.outbox.lock().unwrap().insert(conn_id, Outlet { fp, ctrl: out_tx, conn: conn.clone() });
+    let _ = inner.events.send(ReceiverEvent::PhoneOnline { fp, conn: conn_id, name: name.clone() }).await;
     loop {
         tokio::select! {
             m = ctrl_rx.recv() => match m {
@@ -273,6 +278,7 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     if audio_tx.is_some() {
         let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp, conn: stream_id }).await;
     }
+    let _ = inner.events.send(ReceiverEvent::PhoneOffline { fp, conn: conn_id }).await;
 }
 
 enum Approval {
