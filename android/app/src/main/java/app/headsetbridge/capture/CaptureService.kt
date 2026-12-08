@@ -126,7 +126,8 @@ class CaptureService : Service() {
     private fun applyPrivacy() {
         val s = CoreBridge.settings
         val on = s.privacyMode.value
-        privacy.apply(music = on && !CoreBridge.pcStream.value, others = on && s.silenceAll.value)
+        val stuck = privacy.apply(music = on && !CoreBridge.pcStream.value, others = on && s.silenceAll.value)
+        CoreBridge.reportSilenceStuck(stuck.any { it != android.media.AudioManager.STREAM_MUSIC })
     }
 
     private fun projectionData(intent: Intent?): Intent? = when {
@@ -243,6 +244,7 @@ class CaptureService : Service() {
         watchJob?.cancel()
         if (projection != null) {
             privacy.release()
+            CoreBridge.reportSilenceStuck(false)
             CoreBridge.discovery.release()
         }
         worker?.join(500)

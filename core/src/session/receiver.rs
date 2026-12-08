@@ -56,6 +56,9 @@ pub enum ReceiverEvent {
     Battery { fp: Fingerprint, percent: u8, charging: bool },
     /// The phone wants (or no longer wants) the PC's sound.
     RequestPcAudio { fp: Fingerprint, on: bool },
+    SeekTo { fp: Fingerprint, position_ms: u64 },
+    /// Always within 0.0..=1.0.
+    SetPcVolume { fp: Fingerprint, level: f32 },
 }
 
 struct Inner {
@@ -254,6 +257,13 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::RequestPcAudio { on }) => {
                     let _ = inner.events.send(ReceiverEvent::RequestPcAudio { fp, on }).await;
+                }
+                Some(ControlMsg::SeekTo { position_ms }) => {
+                    let _ = inner.events.send(ReceiverEvent::SeekTo { fp, position_ms }).await;
+                }
+                Some(ControlMsg::SetPcVolume { level }) => {
+                    let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 1.0 };
+                    let _ = inner.events.send(ReceiverEvent::SetPcVolume { fp, level }).await;
                 }
                 Some(_) => {}
                 None => break,

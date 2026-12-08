@@ -439,3 +439,27 @@ async fn online_and_offline_events() {
         }
     }
 }
+
+/// Phase 4: the PC reports playback progress and its volume; the phone seeks and sets volume.
+#[tokio::test]
+async fn progress_seek_and_pc_volume_both_ways() {
+    use hb_core::proto::ControlMsg;
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let mut s = pair(&mut pc, &phone).await;
+    let mut inbox = s.take_inbox().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pc.server.send_to(phone.fingerprint(), ControlMsg::Progress { position_ms: 61_000, length_ms: 240_000 });
+    pc.server.send_to(phone.fingerprint(), ControlMsg::PcVolume { level: 0.4, muted: false });
+    let a = timeout(Duration::from_secs(3), inbox.recv()).await.unwrap().unwrap();
+    let b = timeout(Duration::from_secs(3), inbox.recv()).await.unwrap().unwrap();
+    assert_eq!(a, ControlMsg::Progress { position_ms: 61_000, length_ms: 240_000 });
+    assert_eq!(b, ControlMsg::PcVolume { level: 0.4, muted: false });
+    s.send_control(ControlMsg::SeekTo { position_ms: 90_000 }).unwrap();
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::SeekTo { position_ms: 90_000, .. }));
+    s.send_control(ControlMsg::SetPcVolume { level: 2.0 }).unwrap();
+    match next_event(&mut pc).await {
+        ReceiverEvent::SetPcVolume { level, .. } => assert_eq!(level, 1.0, "clamped to 0..=1"),
+        e => panic!("unexpected {e:?}"),
+    }
+}

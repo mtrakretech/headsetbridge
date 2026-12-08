@@ -37,6 +37,8 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Hub, tray_ok: Arc<AtomicBool>, quitting: Arc<AtomicBool>) -> Self {
+        // Kurdish, Arabic and Persian text from phones (notifications, callers, songs).
+        cc.egui_ctx.set_fonts(crate::text::font_definitions());
         theme::apply(&cc.egui_ctx);
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
         Self { hub, page: Page::Home, lan_ips: lan_ips(), autostart, tray_ok, quitting, forget_armed: None, meters: HashMap::new() }
@@ -80,7 +82,20 @@ impl eframe::App for App {
 
         let snap = {
             let s = self.hub.state.lock().unwrap();
-            let mut phones: Vec<_> = s.phones.iter().map(|(fp, v)| (*fp, v.clone())).collect();
+            use crate::text::display as d;
+            let mut phones: Vec<_> = s
+                .phones
+                .iter()
+                .map(|(fp, v)| {
+                    let mut v = v.clone();
+                    v.name = d(&v.name);
+                    if let Some(np) = v.now_playing.as_mut() {
+                        np.title = d(&np.title);
+                        np.artist = d(&np.artist);
+                    }
+                    (*fp, v)
+                })
+                .collect();
             phones.sort_by(|a, b| b.1.streaming.cmp(&a.1.streaming).then(b.1.online.cmp(&a.1.online)).then(a.1.name.cmp(&b.1.name)));
             Snapshot {
                 port: s.port,
@@ -92,11 +107,26 @@ impl eframe::App for App {
                 media_control: s.media_control,
                 pc_playing: s.pc_playing,
                 pc_name: s.pc_name.clone(),
-                pc_now_playing: s.pc_now_playing.clone(),
-                notes: s.notes.list().to_vec(),
+                pc_now_playing: s.pc_now_playing.clone().map(|mut np| {
+                    np.title = d(&np.title);
+                    np.artist = d(&np.artist);
+                    np
+                }),
+                notes: s
+                    .notes
+                    .list()
+                    .iter()
+                    .map(|n| {
+                        let mut n = n.clone();
+                        n.app = d(&n.app);
+                        n.title = d(&n.title);
+                        n.text = d(&n.text);
+                        n
+                    })
+                    .collect(),
                 ringing: s.ringing.clone().map(|(fp, caller)| {
-                    let phone = s.phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
-                    (phone, caller)
+                    let phone = s.phones.get(&fp).map(|v| d(&v.name)).unwrap_or_default();
+                    (phone, d(&caller))
                 }),
             }
         };

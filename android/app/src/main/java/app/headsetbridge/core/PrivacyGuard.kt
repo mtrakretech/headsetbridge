@@ -18,15 +18,23 @@ class PrivacyGuard(context: Context) {
     private val prefs = context.getSharedPreferences("privacy_guard", Context.MODE_PRIVATE)
 
     /** Silences media, plus notifications/ring/system when [silenceAll]. */
-    fun engage(silenceAll: Boolean = false) = apply(music = true, others = silenceAll)
+    fun engage(silenceAll: Boolean = false): List<Int> = apply(music = true, others = silenceAll)
 
-    /** Sets exactly which groups are silenced; anything else is restored. */
-    fun apply(music: Boolean, others: Boolean) {
+    /**
+     * Sets exactly which groups are silenced; anything else is restored. Returns the streams
+     * that should be silent but are not (the phone refused, usually for want of Do Not
+     * Disturb access), so the app can say what is missing.
+     */
+    fun apply(music: Boolean, others: Boolean): List<Int> {
         for (s in OTHERS) if (others) park(s) else restore(s)
         if (music) park(AudioManager.STREAM_MUSIC) else restore(AudioManager.STREAM_MUSIC)
+        val wanted = (if (others) OTHERS else emptyList()) + (if (music) listOf(AudioManager.STREAM_MUSIC) else emptyList())
+        return wanted.filter { am.getStreamVolume(it) > 0 }
     }
 
-    fun release() = apply(music = false, others = false)
+    fun release() {
+        apply(music = false, others = false)
+    }
 
     /** Call at app start: volumes saved by a previous process that died while engaged. */
     fun recoverIfStale() = release()

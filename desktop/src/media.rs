@@ -14,6 +14,21 @@ pub struct Player {
     pub playing: bool,
     pub title: String,
     pub artist: String,
+    /// Position in the track, µs (0 when the player doesn't say).
+    pub position_us: i64,
+    /// Track length, µs (0 = unknown).
+    pub length_us: i64,
+}
+
+/// A request for the PC's player, from the UI or a phone.
+pub enum MediaReq {
+    Cmd(hb_core::proto::MediaCmd),
+    SeekTo(u64),
+}
+
+/// MPRIS `Seek` takes an offset: how far to move from `now_us` to reach `target_ms`.
+pub fn seek_offset_us(target_ms: u64, now_us: i64) -> i64 {
+    target_ms as i64 * 1000 - now_us
 }
 
 /// What a player shows, for the other side's "now playing" card.
@@ -131,8 +146,14 @@ impl Mpris {
                     .deserialize::<zbus::zvariant::OwnedValue>()
                     .ok()?;
                 let status: String = status.try_into().ok()?;
-                let (title, artist) = metadata(c, &bus);
-                Some(Player { playing: status == "Playing", bus, title, artist })
+                let (title, artist, length_us) = metadata(c, &bus);
+                let position_us = c
+                    .call_method(Some(bus.as_str()), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER_IFACE, "Position"))
+                    .ok()
+                    .and_then(|m| m.body().deserialize::<zbus::zvariant::OwnedValue>().ok())
+                    .and_then(|v| i64::try_from(v).ok())
+                    .unwrap_or(0);
+                Some(Player { playing: status == "Playing", bus, title, artist, position_us, length_us })
             })
             .collect()
     }
@@ -153,6 +174,17 @@ impl Mpris {
         }
     }
 
+    /// Moves the active player to `target_ms` into its track.
+    pub fn seek_to(&self, target_ms: u64) {
+        let Some(c) = &self.conn else { return };
+        let players = self.players();
+        let Some(p) = pick_active(&players) else { return };
+        let off = seek_offset_us(target_ms, p.position_us);
+        if let Err(e) = c.call_method(Some(p.bus.as_str()), "/org/mpris/MediaPlayer2", Some(PLAYER_IFACE), "Seek", &(off,)) {
+            eprintln!("media: Seek: {e}");
+        }
+    }
+
     pub fn apply(&self, action: &Action) {
         let Some(c) = &self.conn else { return };
         let (bus, method) = match action {
@@ -165,8 +197,8 @@ impl Mpris {
     }
 }
 
-/// Title and artist from a player's `Metadata`; empty when the player gives none.
-fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String) {
+/// Title, artist and length (µs) from a player's `Metadata`; empty when the player gives none.
+fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String, i64) {
     use zbus::zvariant::OwnedValue;
     let Ok(reply) = c.call_method(Some(bus), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER_IFACE, "Metadata")) else {
         return Default::default();
@@ -179,7 +211,14 @@ fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String) {
         .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
         .map(|a| a.join(", "))
         .unwrap_or_default();
-    (title, artist)
+    let length = map
+        .get("mpris:length")
+        .and_then(|v| {
+            let v = v.try_clone().ok()?;
+            i64::try_from(v.try_clone().ok()?).ok().or_else(|| u64::try_from(v).ok().map(|x| x as i64))
+        })
+        .unwrap_or(0);
+    (title, artist, length)
 }
 
 /// Background thread: every 300 ms, read players, apply auto-pause, report PC playback.
@@ -187,8 +226,8 @@ pub fn spawn_watcher(
     state: std::sync::Arc<std::sync::Mutex<crate::receiver::HubState>>,
     cmds: tokio::sync::mpsc::UnboundedSender<crate::receiver::HubCmd>,
     repaint: std::sync::Arc<dyn Fn() + Send + Sync>,
-) -> std::sync::mpsc::Sender<hb_core::proto::MediaCmd> {
-    let (media_tx, media_rx) = std::sync::mpsc::channel::<hb_core::proto::MediaCmd>();
+) -> std::sync::mpsc::Sender<MediaReq> {
+    let (media_tx, media_rx) = std::sync::mpsc::channel::<MediaReq>();
     std::thread::Builder::new()
         .name("media-watch".into())
         .spawn(move || {
@@ -200,10 +239,29 @@ pub fn spawn_watcher(
             let mut policy = AutoPause::default();
             let mut last_pc = false;
             let mut last_np: Option<NowPlaying> = None;
+            let mut last_progress: Option<(Instant, u64, u64, bool)> = None;
+            let mut last_vol: Option<(f32, bool)> = None;
+            let mut vol_checked = Instant::now() - Duration::from_secs(5);
             loop {
                 // A media button wakes us at once; otherwise poll every 300 ms.
-                if let Ok(cmd) = media_rx.recv_timeout(Duration::from_millis(300)) {
-                    mpris.command(cmd);
+                match media_rx.recv_timeout(Duration::from_millis(300)) {
+                    Ok(MediaReq::Cmd(cmd)) => mpris.command(cmd),
+                    Ok(MediaReq::SeekTo(ms)) => {
+                        mpris.seek_to(ms);
+                        last_progress = None; // report the new position at once
+                    }
+                    Err(_) => {}
+                }
+                if vol_checked.elapsed() >= Duration::from_secs(1) {
+                    vol_checked = Instant::now();
+                    let v = crate::pc_capture::pc_volume();
+                    if v.is_some() && v != last_vol {
+                        last_vol = v;
+                        let (level, muted) = v.unwrap();
+                        if cmds.send(crate::receiver::HubCmd::PcVolume(level, muted)).is_err() {
+                            return;
+                        }
+                    }
                 }
                 let (enabled, phone_playing) = {
                     let st = state.lock().unwrap();
@@ -212,6 +270,20 @@ pub fn spawn_watcher(
                 let players = mpris.players();
                 for a in policy.tick(enabled, phone_playing, &players, Instant::now()) {
                     mpris.apply(&a);
+                }
+                if let Some(p) = pick_active(&players) {
+                    let (pos, len) = ((p.position_us.max(0) / 1000) as u64, (p.length_us.max(0) / 1000) as u64);
+                    // Every second while playing; once on pause, seek or track change.
+                    let due = match last_progress {
+                        None => true,
+                        Some((t, _, l, was)) => was != p.playing || l != len || (p.playing && t.elapsed() >= Duration::from_secs(1)),
+                    };
+                    if due {
+                        last_progress = Some((Instant::now(), pos, len, p.playing));
+                        if cmds.send(crate::receiver::HubCmd::PcProgress(pos, len)).is_err() {
+                            return;
+                        }
+                    }
                 }
                 let np = pick_active(&players).map(|p| p.now_playing());
                 if np != last_np {
@@ -240,6 +312,12 @@ mod tests {
 
     fn p(bus: &str, playing: bool) -> Player {
         Player { bus: bus.into(), playing, ..Default::default() }
+    }
+
+    #[test]
+    fn seek_offset_is_target_minus_now() {
+        assert_eq!(seek_offset_us(90_000, 30_000_000), 60_000_000);
+        assert_eq!(seek_offset_us(10_000, 30_000_000), -20_000_000);
     }
 
     #[test]

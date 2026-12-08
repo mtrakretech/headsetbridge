@@ -168,6 +168,26 @@ fn capture_loop(
     Ok(())
 }
 
+/// "Volume: 0.40 [MUTED]" → (0.4, true). Boosted volumes read as 1.0.
+pub fn parse_volume(wpctl_get_volume: &str) -> Option<(f32, bool)> {
+    let v: f32 = wpctl_get_volume.trim().strip_prefix("Volume:")?.split_whitespace().next()?.parse().ok()?;
+    Some((v.clamp(0.0, 1.0), parse_muted(wpctl_get_volume)))
+}
+
+/// The default output's volume and mute, if PipeWire answers.
+pub fn pc_volume() -> Option<(f32, bool)> {
+    let out = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
+    parse_volume(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Sets the default output's volume (0.0..=1.0).
+pub fn set_pc_volume(level: f32) {
+    let l = format!("{:.2}", level.clamp(0.0, 1.0));
+    if let Err(e) = std::process::Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SINK@", &l]).status() {
+        eprintln!("pc volume: {e}");
+    }
+}
+
 pub fn parse_muted(wpctl_get_volume: &str) -> bool {
     wpctl_get_volume.contains("[MUTED]")
 }
@@ -239,6 +259,14 @@ impl Drop for SinkMute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_wpctl_volume() {
+        assert_eq!(parse_volume("Volume: 0.40 [MUTED]\n"), Some((0.4, true)));
+        assert_eq!(parse_volume("Volume: 1.00\n"), Some((1.0, false)));
+        assert_eq!(parse_volume("Volume: 1.50\n"), Some((1.0, false)), "boosted reads as full");
+        assert_eq!(parse_volume("nope"), None);
+    }
 
     #[test]
     fn parses_wpctl_mute_state() {

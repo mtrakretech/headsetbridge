@@ -1,5 +1,6 @@
 package app.headsetbridge.ui
 
+import app.headsetbridge.core.Playback
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -208,6 +209,7 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                 Text(if (muted) "Muted on the PC" else "How loud this phone plays on the PC", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
             }
             PcSoundCard(displayName)
+            StopEverything()
         }
     }
 }
@@ -226,8 +228,9 @@ private fun PcSoundCard(pcName: String) {
         ) { CoreBridge.setPcAudio(it) }
         AnimatedVisibility(np != null) {
             val n = np ?: return@AnimatedVisibility
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Hb.SurfaceHi).padding(12.dp)) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Hb.SurfaceHi).padding(12.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -242,6 +245,9 @@ private fun PcSoundCard(pcName: String) {
                 MediaButton(R.drawable.ic_skip_previous, "Previous") { CoreBridge.pcMedia(MediaCmd.PREVIOUS) }
                 MediaButton(if (n.playing) R.drawable.ic_pause else R.drawable.ic_play, if (n.playing) "Pause" else "Play", primary = true) { CoreBridge.pcMedia(MediaCmd.PLAY_PAUSE) }
                 MediaButton(R.drawable.ic_skip_next, "Next") { CoreBridge.pcMedia(MediaCmd.NEXT) }
+            }
+            PcSeekBar(n.playing)
+            PcVolumeRow()
             }
         }
     }
@@ -298,8 +304,12 @@ private fun SettingsTab() {
             silenceAll,
             enabled = privacy,
         ) { s.setSilenceAll(it) }
-        if (silenceAll && !dndOk) {
-            PermissionRow("Allow Do Not Disturb access", "Some phones need it to turn the ringtone down.") { Perms.openDndAccess(ctx) }
+        val stuck by CoreBridge.silenceStuck.collectAsStateWithLifecycle()
+        if (silenceAll && (!dndOk || stuck)) {
+            PermissionRow(
+                "Allow Do Not Disturb access",
+                if (stuck) "Your phone refused to mute the ringtone. Allow this, then start streaming again." else "Your phone needs it to turn the ringtone and notification sounds down.",
+            ) { Perms.openDndAccess(ctx) }
         }
     }
 
@@ -601,4 +611,82 @@ private fun Chip(text: String, color: Color) {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.15f)).padding(horizontal = 10.dp, vertical = 4.dp),
     )
+}
+
+/** One tap stops both directions; shown while anything is playing. */
+@Composable
+private fun StopEverything() {
+    val ctx = LocalContext.current
+    val streaming by CoreBridge.streaming.collectAsStateWithLifecycle()
+    val pc by CoreBridge.pcStream.collectAsStateWithLifecycle()
+    val want by CoreBridge.settings.pcAudio.collectAsStateWithLifecycle()
+    AnimatedVisibility(streaming || pc || want) {
+        androidx.compose.material3.OutlinedButton(
+            onClick = { CoreBridge.stopEverything(ctx) },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp),
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Hb.Danger.copy(alpha = 0.6f)),
+            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Hb.Danger),
+        ) {
+            Text("Stop everything", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** Track position on the PC, draggable to seek. Hidden when the PC's player gives no length. */
+@Composable
+private fun PcSeekBar(playing: Boolean) {
+    val pr by CoreBridge.pcProgress.collectAsStateWithLifecycle()
+    val p = pr?.copy(playing = playing) ?: return
+    if (p.lengthMs <= 0) return
+    var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(p, playing) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val pos = p.positionAt(now)
+    val frac = dragging ?: (pos.toFloat() / p.lengthMs).coerceIn(0f, 1f)
+    androidx.compose.material3.Slider(
+        value = frac,
+        onValueChange = { dragging = it },
+        onValueChangeFinished = {
+            dragging?.let { CoreBridge.pcSeek((it * p.lengthMs).toLong()) }
+            dragging = null
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(28.dp),
+        colors = SliderDefaults.colors(thumbColor = Hb.Accent1, activeTrackColor = Hb.Accent1, inactiveTrackColor = Hb.Outline),
+    )
+    Row(Modifier.fillMaxWidth()) {
+        val shown = if (dragging != null) (dragging!! * p.lengthMs).toLong() else pos
+        Text(Playback.fmt(shown), style = MaterialTheme.typography.labelSmall, color = Hb.Muted)
+        Spacer(Modifier.weight(1f))
+        Text(Playback.fmt(p.lengthMs), style = MaterialTheme.typography.labelSmall, color = Hb.Muted)
+    }
+}
+
+/** The PC's own output volume, set from the phone. */
+@Composable
+private fun PcVolumeRow() {
+    val v by CoreBridge.pcVolume.collectAsStateWithLifecycle()
+    val (level, muted) = v ?: return
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_computer), "PC volume", tint = Hb.Muted, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        androidx.compose.material3.Slider(
+            value = dragging ?: level,
+            onValueChange = { dragging = it; CoreBridge.setPcVolume(it) },
+            onValueChangeFinished = { dragging = null },
+            modifier = Modifier.weight(1f).height(28.dp),
+            colors = SliderDefaults.colors(thumbColor = Hb.Accent2, activeTrackColor = Hb.Accent2, inactiveTrackColor = Hb.Outline),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (muted) "Silent" else "${((dragging ?: level) * 100).toInt()}%",
+            style = MaterialTheme.typography.labelMedium, color = Hb.Muted, modifier = Modifier.width(44.dp),
+        )
+    }
 }

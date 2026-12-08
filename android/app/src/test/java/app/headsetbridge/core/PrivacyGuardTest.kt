@@ -84,4 +84,12 @@ class PrivacyGuardTest {
         assertEquals(8, am.getStreamVolume(AudioManager.STREAM_MUSIC))
         assertEquals(3, am.getStreamVolume(AudioManager.STREAM_RING))
     }
+
+    @Test
+    fun applyReportsNothingStuckWhenEverythingWentQuiet() {
+        am.setStreamVolume(AudioManager.STREAM_RING, 6, 0)
+        val stuck = PrivacyGuard(ctx).apply(music = true, others = true)
+        assertEquals(emptyList<Int>(), stuck)
+        assertEquals(0, am.getStreamVolume(AudioManager.STREAM_RING))
+    }
 }

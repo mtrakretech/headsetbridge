@@ -103,6 +103,14 @@ pub enum ControlMsg {
     PcStreamStart { config: AudioConfig },
     /// PC → phone: PC audio stopped.
     PcStreamStop,
+    /// Either way: where the active player is in its track.
+    Progress { position_ms: u64, length_ms: u64 },
+    /// Either way: jump the other side's player to this point.
+    SeekTo { position_ms: u64 },
+    /// PC → phone: the PC's output volume (0.0..=1.0) and mute.
+    PcVolume { level: f32, muted: bool },
+    /// Phone → PC: set the PC's output volume (0.0..=1.0).
+    SetPcVolume { level: f32 },
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.

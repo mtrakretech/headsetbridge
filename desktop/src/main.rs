@@ -12,6 +12,7 @@ mod player;
 mod receiver;
 mod settings;
 mod theme;
+mod text;
 mod tray;
 
 use std::sync::atomic::{AtomicBool, Ordering};

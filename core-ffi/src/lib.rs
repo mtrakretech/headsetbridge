@@ -105,6 +105,10 @@ pub trait HbListener: Send + Sync {
     fn on_pc_stream(&self, active: bool);
     /// What the PC's media player shows.
     fn on_pc_now_playing(&self, app: String, title: String, artist: String, playing: bool);
+    /// Where the PC's player is in its track (0 length = unknown).
+    fn on_pc_progress(&self, position_ms: u64, length_ms: u64);
+    /// The PC's output volume (0.0–1.0) and mute.
+    fn on_pc_volume(&self, level: f32, muted: bool);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -164,6 +168,8 @@ impl HbSender {
                         M::PcStreamStart { .. } => l.on_pc_stream(true),
                         M::PcStreamStop => l.on_pc_stream(false),
                         M::NowPlaying { app, title, artist, playing } => l.on_pc_now_playing(app, title, artist, playing),
+                        M::Progress { position_ms, length_ms } => l.on_pc_progress(position_ms, length_ms),
+                        M::PcVolume { level, muted } => l.on_pc_volume(level, muted),
                         _ => {}
                     }
                 }
@@ -246,6 +252,16 @@ impl HbSender {
     /// Ask the PC to send (or stop sending) its sound to this phone; kept across reconnects.
     pub fn request_pc_audio(&self, on: bool) {
         self.sticky(hb_core::proto::ControlMsg::RequestPcAudio { on });
+    }
+
+    /// Jump the PC's player to this point in its track.
+    pub fn seek_to(&self, position_ms: u64) {
+        self.control(hb_core::proto::ControlMsg::SeekTo { position_ms });
+    }
+
+    /// Set the PC's output volume (0.0–1.0).
+    pub fn set_pc_volume(&self, level: f32) {
+        self.control(hb_core::proto::ControlMsg::SetPcVolume { level: level.clamp(0.0, 1.0) });
     }
 
     /// Press a media button on the PC's player.

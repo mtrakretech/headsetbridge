@@ -57,6 +57,23 @@ object CoreBridge {
     val pcStream: StateFlow<Boolean> = _pcStream
     private val _pcNowPlaying = MutableStateFlow<NowPlaying?>(null)
     val pcNowPlaying: StateFlow<NowPlaying?> = _pcNowPlaying
+    private val _pcProgress = MutableStateFlow<Playback?>(null)
+    /** Where the PC's player is in its track. */
+    val pcProgress: StateFlow<Playback?> = _pcProgress
+    private val _pcVolume = MutableStateFlow<Pair<Float, Boolean>?>(null)
+    /** The PC's output volume (0–1) and mute. */
+    val pcVolume: StateFlow<Pair<Float, Boolean>?> = _pcVolume
+
+    fun pcSeek(ms: Long) {
+        _pcProgress.value = _pcProgress.value?.copy(positionMs = ms, atMs = android.os.SystemClock.elapsedRealtime())
+        scope.launch { sender.seekTo(ms.coerceAtLeast(0).toULong()) }
+    }
+
+    fun setPcVolume(level: Float) {
+        _pcVolume.value = level to (_pcVolume.value?.second ?: false)
+        scope.launch { sender.setPcVolume(level) }
+    }
+
     private var lastBattery: Pair<Int, Boolean>? = null
     private var lastNowPlaying: NowPlaying? = null
 
@@ -96,12 +113,32 @@ object CoreBridge {
             override fun onPcStream(active: Boolean) {
                 _pcStream.value = active
                 if (active) {
-                    // The PC may start this itself: remember it like a toggle on the phone.
-                    if (!settings.pcAudio.value) settings.setPcAudio(true)
+                    val since = android.os.SystemClock.elapsedRealtime() - lastPcToggle
+                    when (PcStreamPolicy.onStart(settings.pcAudio.value, since)) {
+                        PcStreamPolicy.Refuse -> {
+                            _pcStream.value = false
+                            sender.requestPcAudio(false)
+                            return
+                        }
+                        // The PC started this itself: remember it like a toggle on the phone.
+                        PcStreamPolicy.AcceptFromPc -> settings.setPcAudio(true)
+                        PcStreamPolicy.Play -> {}
+                    }
                     PcAudioPlayer.start(handle())
                 } else {
                     PcAudioPlayer.stop()
                 }
+            }
+
+            override fun onPcProgress(positionMs: ULong, lengthMs: ULong) {
+                _pcProgress.value = Playback(
+                    positionMs.toLong(), lengthMs.toLong(), android.os.SystemClock.elapsedRealtime(),
+                    _pcNowPlaying.value?.playing ?: true,
+                )
+            }
+
+            override fun onPcVolume(level: Float, muted: Boolean) {
+                _pcVolume.value = level to muted
             }
 
             override fun onPcNowPlaying(app: String, title: String, artist: String, playing: Boolean) {
@@ -193,13 +230,27 @@ object CoreBridge {
         sender.setRemoteMute(m)
     }
 
-    /** Play (or stop playing) the PC's sound on this phone. */
+    /** Panic button: stop streaming to the PC and stop the PC's sound here. */
+    fun stopEverything(ctx: android.content.Context) {
+        app.headsetbridge.capture.CaptureService.stop(ctx)
+        if (settings.pcAudio.value || _pcStream.value) setPcAudio(false)
+    }
+
+    private val _silenceStuck = MutableStateFlow(false)
+    /** "Silence everything" is on but the phone kept its ringtone/notification sound. */
+    val silenceStuck: StateFlow<Boolean> = _silenceStuck
+    fun reportSilenceStuck(stuck: Boolean) { _silenceStuck.value = stuck }
+
+    @Volatile private var lastPcToggle = 0L
+
+    /** Play (or stop playing) the PC's sound on this phone. Never blocks the caller. */
     fun setPcAudio(on: Boolean) {
+        lastPcToggle = android.os.SystemClock.elapsedRealtime()
         settings.setPcAudio(on)
-        sender.requestPcAudio(on)
-        if (!on) {
-            PcAudioPlayer.stop()
-            _pcStream.value = false
+        if (!on) _pcStream.value = false
+        scope.launch {
+            sender.requestPcAudio(on)
+            if (!on) PcAudioPlayer.stop()
         }
     }
 

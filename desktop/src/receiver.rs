@@ -128,6 +128,10 @@ pub enum HubCmd {
     PcToPhone(Fingerprint, bool),
     StopRinging,
     ClearNotes,
+    /// From the media thread: the PC player's position and track length, ms.
+    PcProgress(u64, u64),
+    /// From the media thread: the PC's output volume and mute.
+    PcVolume(f32, bool),
     /// Panic button: stop PC sound to phones, stop ringing, mute every phone, unmute the PC.
     StopAll,
 }
@@ -165,7 +169,7 @@ async fn run(
     mut settings: Settings,
     auto_approve: bool,
     repaint: Arc<dyn Fn() + Send + Sync>,
-    media: std::sync::mpsc::Sender<MediaCmd>,
+    media: std::sync::mpsc::Sender<crate::media::MediaReq>,
 ) {
     let dir = crate::settings::config_dir();
     crate::pc_capture::recover_stale_mute(&dir);
@@ -199,6 +203,8 @@ async fn run(
     let settings_path = dir.join("settings.json");
     let mut pc_playing = false;
     let mut pc_np: Option<NowPlaying> = None;
+    let mut pc_progress: Option<(u64, u64)> = None;
+    let mut pc_vol: Option<(f32, bool)> = None;
     // Latest connection id per online phone; an older connection's Offline is ignored.
     let mut online: HashMap<Fingerprint, u64> = HashMap::new();
     let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
@@ -287,6 +293,12 @@ async fn run(
                         if let Some(np) = &pc_np {
                             server.send_to(fp, now_playing_msg(np));
                         }
+                        if let Some((position_ms, length_ms)) = pc_progress {
+                            server.send_to(fp, ControlMsg::Progress { position_ms, length_ms });
+                        }
+                        if let Some((level, muted)) = pc_vol {
+                            server.send_to(fp, ControlMsg::PcVolume { level, muted });
+                        }
                     }
                     ReceiverEvent::PhoneOffline { fp, conn } => {
                         if online.get(&fp) != Some(&conn) {
@@ -362,7 +374,13 @@ async fn run(
                         }
                     }
                     ReceiverEvent::MediaCommand { cmd, .. } => {
-                        let _ = media.send(cmd);
+                        let _ = media.send(crate::media::MediaReq::Cmd(cmd));
+                    }
+                    ReceiverEvent::SeekTo { position_ms, .. } => {
+                        let _ = media.send(crate::media::MediaReq::SeekTo(position_ms));
+                    }
+                    ReceiverEvent::SetPcVolume { level, .. } => {
+                        tokio::task::spawn_blocking(move || crate::pc_capture::set_pc_volume(level));
                     }
                     ReceiverEvent::RequestPcAudio { fp, on } => {
                         share.set(fp, on, &server, &dg_tx, &settings, &dir);
@@ -459,6 +477,14 @@ async fn run(
                         state.lock().unwrap().ringing = None;
                     }
                     HubCmd::ClearNotes => state.lock().unwrap().notes.clear(),
+                    HubCmd::PcProgress(position_ms, length_ms) => {
+                        pc_progress = Some((position_ms, length_ms));
+                        server.broadcast(ControlMsg::Progress { position_ms, length_ms });
+                    }
+                    HubCmd::PcVolume(level, muted) => {
+                        pc_vol = Some((level, muted));
+                        server.broadcast(ControlMsg::PcVolume { level, muted });
+                    }
                     HubCmd::StopAll => {
                         for fp in share.targets.clone() {
                             share.set(fp, false, &server, &dg_tx, &settings, &dir);
