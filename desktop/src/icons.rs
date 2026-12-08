@@ -17,6 +17,7 @@ pub enum Icon {
     Prev,
     Monitor,
     Call,
+    Palette,
 }
 
 pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -87,6 +88,13 @@ fn paint_more(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let at = |x: f32, y: f32| -> Pos2 { pos2(c.x + x * s, c.y + y * s) };
     let tri = |pts: Vec<Pos2>| Shape::convex_polygon(pts, color, Stroke::NONE);
     match icon {
+        Icon::Palette => {
+            p.circle_stroke(at(0.0, 0.0), s * 0.34, st);
+            for (x, y) in [(-0.14, -0.12), (0.06, -0.18), (0.18, 0.0)] {
+                p.circle_filled(at(x, y), s * 0.055, color);
+            }
+            p.circle_filled(at(-0.06, 0.16), s * 0.08, color);
+        }
         Icon::Bell => {
             let pts: Vec<Pos2> = (0..=16).map(|i| {
                 let t = std::f32::consts::PI * (1.0 + i as f32 / 16.0);

@@ -2,50 +2,193 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
 
-pub const BG: Color32 = Color32::from_rgb(13, 15, 20);
-pub const SIDEBAR: Color32 = Color32::from_rgb(18, 21, 28);
-pub const CARD: Color32 = Color32::from_rgb(24, 28, 37);
-pub const CARD_HI: Color32 = Color32::from_rgb(32, 37, 48);
-pub const BORDER: Color32 = Color32::from_rgb(40, 46, 58);
-pub const TEXT: Color32 = Color32::from_rgb(234, 236, 242);
-pub const MUTED: Color32 = Color32::from_rgb(140, 148, 166);
-/// Accent palettes (name, main, second), the same six as the phone app.
-pub const ACCENTS: [(&str, Color32, Color32); 6] = [
-    ("Violet", Color32::from_rgb(124, 92, 255), Color32::from_rgb(34, 211, 238)),
-    ("Ocean", Color32::from_rgb(59, 130, 246), Color32::from_rgb(45, 212, 191)),
-    ("Emerald", Color32::from_rgb(16, 185, 129), Color32::from_rgb(163, 230, 53)),
-    ("Sunset", Color32::from_rgb(249, 115, 22), Color32::from_rgb(244, 63, 94)),
-    ("Rose", Color32::from_rgb(236, 72, 153), Color32::from_rgb(167, 139, 250)),
-    ("Gold", Color32::from_rgb(234, 179, 8), Color32::from_rgb(249, 115, 22)),
-];
-
-static ACCENT_INDEX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The palette at `i`, falling back to the first one for unknown indexes.
-pub fn palette(i: usize) -> (&'static str, Color32, Color32) {
-    ACCENTS.get(i).copied().unwrap_or(ACCENTS[0])
+/// Everything the user can change about the look. Colors are sRGBA (alpha = opacity).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Preset this started from; "Custom" once any color is edited.
+    pub preset: String,
+    pub accent: [u8; 4],
+    pub accent2: [u8; 4],
+    pub background: [u8; 4],
+    pub surface: [u8; 4],
+    pub text: [u8; 4],
+    /// Corner roundness of cards and buttons, 0..=24 px.
+    pub radius: u8,
+    /// Accent → second accent gradients on the logo and big buttons.
+    pub gradients: bool,
 }
 
-pub fn accent() -> Color32 {
-    palette(ACCENT_INDEX.load(std::sync::atomic::Ordering::Relaxed)).1
-}
-
-pub fn accent2() -> Color32 {
-    palette(ACCENT_INDEX.load(std::sync::atomic::Ordering::Relaxed)).2
-}
-
-/// Switches the accent and restyles; cheap no-op when unchanged.
-pub fn set_accent(ctx: &egui::Context, i: usize) {
-    if ACCENT_INDEX.swap(i, std::sync::atomic::Ordering::Relaxed) != i {
-        apply(ctx);
+impl Default for Look {
+    fn default() -> Self {
+        preset("Midnight").unwrap()
     }
 }
+
+/// (name, background, surface, text, accent, accent2), all #RRGGBBAA.
+pub const PRESETS: [(&str, u32, u32, u32, u32, u32); 8] = [
+    ("Midnight", 0x0E1015FF, 0x171A21FF, 0xE8EAF0FF, 0x7C8CFFFF, 0x38BDF8FF),
+    ("Graphite", 0x121212FF, 0x1C1C1EFF, 0xF2F2F7FF, 0x0A84FFFF, 0x64D2FFFF),
+    ("Aurora", 0x0B1215FF, 0x132027FF, 0xE6F1F2FF, 0x2DD4BFFF, 0xA3E635FF),
+    ("Ember", 0x140F0DFF, 0x1F1815FF, 0xF5EDE8FF, 0xFF7A45FF, 0xFFC53DFF),
+    ("Orchid", 0x120E17FF, 0x1C1624FF, 0xEFE8F6FF, 0xC084FCFF, 0xF472B6FF),
+    ("Black", 0x000000FF, 0x101012FF, 0xFFFFFFFF, 0xF4F4F5FF, 0xA1A1AAFF),
+    ("Paper", 0xF4F5F7FF, 0xFFFFFFFF, 0x15171CFF, 0x3B5BDBFF, 0x0CA678FF),
+    ("Glass", 0x0E1015D0, 0xFFFFFF14, 0xF2F4F8FF, 0x7DD3FCFF, 0xC4B5FDFF),
+];
+
+fn rgba(x: u32) -> [u8; 4] {
+    x.to_be_bytes()
+}
+
+pub fn preset(name: &str) -> Option<Look> {
+    let (n, bg, sf, tx, a, a2) = *PRESETS.iter().find(|p| p.0 == name)?;
+    Some(Look {
+        preset: n.into(),
+        accent: rgba(a),
+        accent2: rgba(a2),
+        background: rgba(bg),
+        surface: rgba(sf),
+        text: rgba(tx),
+        radius: 12,
+        gradients: n != "Black" && n != "Paper",
+    })
+}
+
+pub fn c32(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// "#RRGGBB" or "#RRGGBBAA" (the # is optional) → sRGBA.
+pub fn parse_hex(s: &str) -> Option<[u8; 4]> {
+    let h = s.trim().trim_start_matches('#');
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(rgba(v << 8 | 0xFF)),
+        8 => Some(rgba(v)),
+        _ => None,
+    }
+}
+
+pub fn to_hex(c: [u8; 4]) -> String {
+    if c[3] == 255 {
+        format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+    } else {
+        format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], c[3])
+    }
+}
+
+/// Relative luminance 0..=1 (sRGB, alpha ignored).
+pub fn luminance(c: [u8; 4]) -> f32 {
+    let f = |x: u8| {
+        let v = x as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+}
+
+/// Black or white, whichever reads better on `c`.
+pub fn readable_on(c: [u8; 4]) -> Color32 {
+    if luminance(c) > 0.45 { Color32::from_rgb(12, 13, 16) } else { Color32::WHITE }
+}
+
+/// Colors derived from a Look, computed once per change.
+#[derive(Clone)]
+struct Palette {
+    look: Look,
+    light: bool,
+}
+
+static PALETTE: std::sync::RwLock<Option<Palette>> = std::sync::RwLock::new(None);
+
+fn with<T>(f: impl FnOnce(&Palette) -> T) -> T {
+    if let Some(p) = PALETTE.read().unwrap().as_ref() {
+        return f(p);
+    }
+    let p = Palette { look: Look::default(), light: false };
+    f(&p)
+}
+
+/// `a` moved toward white (dark themes) or black (light themes) by `t`.
+fn lift(c: Color32, t: f32, light: bool) -> Color32 {
+    let target = if light { Color32::BLACK } else { Color32::WHITE };
+    let m = mix(c, target, t);
+    Color32::from_rgba_unmultiplied(m.r(), m.g(), m.b(), c.a())
+}
+
+pub fn is_light() -> bool {
+    with(|p| p.light)
+}
+pub fn bg() -> Color32 {
+    with(|p| c32(p.look.background))
+}
+pub fn sidebar() -> Color32 {
+    with(|p| lift(c32(p.look.background), 0.03, p.light))
+}
+pub fn surface() -> Color32 {
+    with(|p| c32(p.look.surface))
+}
+pub fn surface_hi() -> Color32 {
+    with(|p| {
+        let s = c32(p.look.surface);
+        let l = lift(s, 0.06, p.light);
+        // Translucent surfaces get a little more body when raised.
+        Color32::from_rgba_unmultiplied(l.r(), l.g(), l.b(), s.a().saturating_add(14))
+    })
+}
+pub fn border() -> Color32 {
+    with(|p| {
+        let t = c32(p.look.text);
+        Color32::from_rgba_unmultiplied(t.r(), t.g(), t.b(), if p.light { 28 } else { 20 })
+    })
+}
+pub fn text() -> Color32 {
+    with(|p| c32(p.look.text))
+}
+pub fn muted() -> Color32 {
+    with(|p| mix(c32(p.look.text), c32(p.look.background), 0.42))
+}
+pub fn accent() -> Color32 {
+    with(|p| c32(p.look.accent))
+}
+pub fn accent2() -> Color32 {
+    with(|p| c32(p.look.accent2))
+}
+/// Text/icon color on top of the accent.
+pub fn on_accent() -> Color32 {
+    with(|p| readable_on(p.look.accent))
+}
+pub fn radius() -> u8 {
+    with(|p| p.look.radius.min(24))
+}
+pub fn gradients() -> bool {
+    with(|p| p.look.gradients)
+}
+/// Sunken fill for meters and wells.
+pub fn well() -> Color32 {
+    with(|p| if p.light { mix(c32(p.look.background), Color32::BLACK, 0.06) } else { mix(c32(p.look.background), Color32::BLACK, 0.35) })
+}
+
+/// Switches the look and restyles; cheap no-op when unchanged.
+pub fn set_look(ctx: &egui::Context, look: &Look) {
+    {
+        let cur = PALETTE.read().unwrap();
+        if cur.as_ref().is_some_and(|p| &p.look == look) {
+            return;
+        }
+    }
+    let light = luminance(look.background) > 0.5;
+    *PALETTE.write().unwrap() = Some(Palette { look: look.clone(), light });
+    apply(ctx);
+}
+
 pub const OK: Color32 = Color32::from_rgb(52, 211, 153);
 pub const WARN: Color32 = Color32::from_rgb(245, 158, 11);
 pub const DANGER: Color32 = Color32::from_rgb(244, 63, 94);
 
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
+    let light = is_light();
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
@@ -61,48 +204,89 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.slider_rail_height = 6.0;
         style.spacing.interact_size.y = 30.0;
         let v = &mut style.visuals;
-        v.dark_mode = true;
-        v.override_text_color = Some(TEXT);
-        v.panel_fill = BG;
-        v.window_fill = CARD;
-        v.window_stroke = Stroke::new(1.0, BORDER);
-        v.window_corner_radius = CornerRadius::same(20);
-        v.menu_corner_radius = CornerRadius::same(12);
-        v.extreme_bg_color = Color32::from_rgb(10, 12, 16);
-        v.faint_bg_color = CARD_HI;
-        v.selection.bg_fill = accent();
-        v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.hyperlink_color = accent2();
+        v.dark_mode = !light;
+        v.override_text_color = Some(text());
+        v.panel_fill = bg();
+        v.window_fill = mix(bg(), surface(), 0.9);
+        v.window_stroke = Stroke::new(1.0, border());
+        v.window_corner_radius = CornerRadius::same(radius().saturating_add(6));
+        v.menu_corner_radius = CornerRadius::same(radius());
+        v.extreme_bg_color = well();
+        v.faint_bg_color = surface_hi();
+        v.selection.bg_fill = accent().gamma_multiply(0.45);
+        v.selection.stroke = Stroke::new(1.0, text());
+        v.hyperlink_color = accent();
         v.slider_trailing_fill = true;
+        let hover = lift(surface_hi(), 0.06, light);
         for (w, fill) in [
-            (&mut v.widgets.noninteractive, CARD),
-            (&mut v.widgets.inactive, CARD_HI),
-            (&mut v.widgets.hovered, Color32::from_rgb(44, 50, 64)),
-            (&mut v.widgets.active, Color32::from_rgb(52, 58, 74)),
-            (&mut v.widgets.open, CARD_HI),
+            (&mut v.widgets.noninteractive, surface()),
+            (&mut v.widgets.inactive, surface_hi()),
+            (&mut v.widgets.hovered, hover),
+            (&mut v.widgets.active, lift(hover, 0.06, light)),
+            (&mut v.widgets.open, surface_hi()),
         ] {
             w.bg_fill = fill;
             w.weak_bg_fill = fill;
-            w.corner_radius = CornerRadius::same(10);
+            w.corner_radius = CornerRadius::same(radius().min(14));
             w.bg_stroke = Stroke::NONE;
         }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-        v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, muted());
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, text());
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, text());
+        v.widgets.active.fg_stroke = Stroke::new(1.0, text());
     });
 }
 
 pub fn card() -> egui::Frame {
-    egui::Frame::new().fill(CARD).corner_radius(16).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(18))
+    egui::Frame::new().fill(surface()).corner_radius(radius().saturating_add(4)).stroke(Stroke::new(1.0, border())).inner_margin(Margin::same(18))
+}
+
+/// A rounded rectangle filled with a diagonal gradient from `a` (top-left) to `b`.
+pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, a: Color32, b: Color32) {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let corners = [
+        (rect.right_bottom() - egui::vec2(r, r), 0.0f32),
+        (rect.left_bottom() + egui::vec2(r, -r), 90.0),
+        (rect.left_top() + egui::vec2(r, r), 180.0),
+        (rect.right_top() + egui::vec2(-r, r), 270.0),
+    ];
+    let mut pts = Vec::new();
+    for (c, start) in corners {
+        for i in 0..=8 {
+            let ang = (start + i as f32 * 90.0 / 8.0).to_radians();
+            pts.push(c + egui::vec2(ang.cos(), ang.sin()) * r);
+        }
+    }
+    let span = (rect.width() + rect.height()).max(1.0);
+    let color = |pt: egui::Pos2| mix(a, b, ((pt.x - rect.left()) + (pt.y - rect.top())) / span);
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex { pos: rect.center(), uv: WHITE_UV, color: color(rect.center()) });
+    for &pt in &pts {
+        mesh.vertices.push(Vertex { pos: pt, uv: WHITE_UV, color: color(pt) });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(mesh);
+}
+
+/// The accent fill for logos and big buttons: a gradient when enabled, else flat.
+pub fn accent_fill(p: &egui::Painter, rect: egui::Rect, radius: f32) {
+    if gradients() {
+        gradient_rect(p, rect, radius, accent(), accent2());
+    } else {
+        p.rect_filled(rect, radius, accent());
+    }
 }
 
 /// Linear blend between two colors, t in 0..=1.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
 /// App/window icon: accent gradient disc with a white headphone arc.
@@ -117,7 +301,8 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
             if d > 1.0 {
                 continue;
             }
-            let col = mix(ACCENTS[0].1, ACCENTS[0].2, (x + y) as f32 / (2 * size) as f32);
+            let l = Look::default();
+            let col = mix(c32(l.accent), c32(l.accent2), (x + y) as f32 / (2 * size) as f32);
             let (mut r, mut g, mut b) = (col.r(), col.g(), col.b());
             // Headband: upper ring segment; ear cups: two rounded blocks.
             let ring = (d - 0.55).abs() < 0.07 && dy < 0.1 * c;
@@ -137,8 +322,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_accent_falls_back_to_violet() {
-        assert_eq!(palette(99).0, "Violet");
-        assert_eq!(palette(3).0, "Sunset");
+    fn hex_roundtrip_with_and_without_alpha() {
+        assert_eq!(parse_hex("#7C8CFF"), Some([0x7C, 0x8C, 0xFF, 0xFF]));
+        assert_eq!(parse_hex("ffffff14"), Some([255, 255, 255, 0x14]));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#GGGGGG"), None);
+        assert_eq!(to_hex([0x7C, 0x8C, 0xFF, 0xFF]), "#7C8CFF");
+        assert_eq!(to_hex([255, 255, 255, 0x14]), "#FFFFFF14");
+    }
+
+    #[test]
+    fn every_preset_loads_and_text_is_readable() {
+        for p in PRESETS {
+            let l = preset(p.0).unwrap();
+            let (lt, lb) = (luminance(l.text), luminance(l.background));
+            let contrast = (lt.max(lb) + 0.05) / (lt.min(lb) + 0.05);
+            assert!(contrast >= 7.0, "{}: text contrast {contrast:.1}", p.0);
+        }
+        assert!(preset("Nope").is_none());
+    }
+
+    #[test]
+    fn text_on_accent_picks_black_or_white() {
+        assert_eq!(readable_on([255, 255, 255, 255]), Color32::from_rgb(12, 13, 16));
+        assert_eq!(readable_on([20, 30, 120, 255]), Color32::WHITE);
     }
 }

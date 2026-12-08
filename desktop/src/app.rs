@@ -7,7 +7,7 @@ use crate::notes::Note;
 use crate::receiver::{Hub, HubCmd, PhoneView};
 use hb_core::proto::MediaCmd;
 use crate::settings::Settings;
-use crate::theme::{self, accent, accent2, BORDER, CARD_HI, DANGER, MUTED, OK, SIDEBAR, TEXT, WARN};
+use crate::theme::{self, accent, accent2, border, muted, on_accent, sidebar, surface_hi, text, DANGER, OK, WARN};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use hb_core::audio::LatencyMode;
 use hb_core::identity::Fingerprint;
@@ -21,6 +21,7 @@ enum Page {
     Home,
     Phones,
     Alerts,
+    Appearance,
     Settings,
 }
 
@@ -80,9 +81,16 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
         let check = hub.state.lock().unwrap().settings.check_updates;
+        let page = match std::env::args().find_map(|a| a.strip_prefix("--page=").map(str::to_string)).as_deref() {
+            Some("phones") => Page::Phones,
+            Some("alerts") => Page::Alerts,
+            Some("appearance") => Page::Appearance,
+            Some("settings") => Page::Settings,
+            _ => Page::Home,
+        };
         let app = Self {
             hub,
-            page: Page::Home,
+            page,
             lan_ips: lan_ips(),
             autostart,
             tray_ok,
@@ -120,10 +128,15 @@ fn mode_label(m: LatencyMode) -> (&'static str, &'static str) {
 }
 
 impl eframe::App for App {
+    /// Transparent, so "Window opacity" can show the desktop through the window.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let settings = self.hub.state.lock().unwrap().settings.clone();
-        theme::set_accent(&ctx, settings.accent);
+        theme::set_look(&ctx, &settings.look);
         if ctx.input(|i| i.viewport().close_requested())
             && settings.close_to_tray
             && self.tray_ok.load(Ordering::Relaxed)
@@ -190,10 +203,10 @@ impl eframe::App for App {
         egui::Panel::left("nav")
             .exact_size(220.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::same(18)))
+            .frame(egui::Frame::new().fill(sidebar()).inner_margin(Margin::same(18)))
             .show(ui, |ui| self.sidebar(ui, &snap));
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(32, 26))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(32, 26))).show(ui, |ui| {
             if let Some((phone, caller)) = &snap.ringing {
                 self.call_banner(ui, phone, caller);
             }
@@ -201,6 +214,7 @@ impl eframe::App for App {
                 Page::Home => self.home(ui, &snap, &settings),
                 Page::Phones => self.phones_page(ui, &snap),
                 Page::Alerts => self.alerts_page(ui, &snap),
+                Page::Appearance => self.appearance_page(ui, settings.clone()),
                 Page::Settings => self.settings_page(ui, &snap, settings.clone()),
             });
         });
@@ -212,21 +226,21 @@ impl eframe::App for App {
                     ui.add_space(6.0);
                     icons::icon(ui, Icon::Phone, 44.0, accent2());
                     ui.label(RichText::new("Pair new phone?").size(22.0).strong());
-                    ui.label(RichText::new(format!("{} wants to play its audio on this PC.", p.name)).color(MUTED));
+                    ui.label(RichText::new(format!("{} wants to play its audio on this PC.", p.name)).color(muted()));
                     ui.add_space(10.0);
-                    egui::Frame::new().fill(CARD_HI).corner_radius(14).inner_margin(Margin::symmetric(22, 12)).show(ui, |ui| {
+                    egui::Frame::new().fill(surface_hi()).corner_radius(14).inner_margin(Margin::symmetric(22, 12)).show(ui, |ui| {
                         let spaced: String = p.code.chars().enumerate().flat_map(|(i, c)| if i == 3 { vec![' ', c] } else { vec![c] }).collect();
-                        ui.label(RichText::new(spaced).size(38.0).monospace().strong().color(TEXT));
+                        ui.label(RichText::new(spaced).size(38.0).monospace().strong().color(text()));
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Approve only if your phone shows the same code.").small().color(MUTED));
+                    ui.label(RichText::new("Approve only if your phone shows the same code.").small().color(muted()));
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 10.0) / 2.0;
                         if ui.add_sized([w, 40.0], egui::Button::new("Not now")).clicked() {
                             self.send(HubCmd::Reject(p.fp));
                         }
-                        if ui.add_sized([w, 40.0], egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(accent())).clicked() {
+                        if ui.add_sized([w, 40.0], egui::Button::new(RichText::new("Approve").strong().color(on_accent())).fill(accent())).clicked() {
                             self.send(HubCmd::Approve(p.fp, p.name.clone()));
                         }
                     });
@@ -261,15 +275,14 @@ struct Snapshot {
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
             let p = ui.painter();
-            p.circle_filled(rect.center(), 17.0, accent());
-            p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 12.0, theme::mix(accent(), accent2(), 0.7));
-            icons::paint(p, rect.shrink(6.0), Icon::Headphones, Color32::WHITE);
+            theme::accent_fill(p, rect, theme::radius() as f32 * 0.8 + 2.0);
+            icons::paint(p, rect.shrink(8.0), Icon::Headphones, on_accent());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
-                ui.label(RichText::new(&snap.pc_name).small().color(MUTED));
+                ui.label(RichText::new(&snap.pc_name).small().color(muted()));
             });
         });
         ui.add_space(22.0);
@@ -278,6 +291,7 @@ impl App {
             (Page::Home, Icon::Home, "Home"),
             (Page::Phones, Icon::Phone, "Phones"),
             (Page::Alerts, Icon::Bell, alerts.as_str()),
+            (Page::Appearance, Icon::Palette, "Appearance"),
             (Page::Settings, Icon::Gear, "Settings"),
         ] {
             if nav_item(ui, icon, label, self.page == page) {
@@ -287,8 +301,8 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(2.0);
             let busy = snap.ringing.is_some() || snap.phones.iter().any(|(_, p)| (p.streaming && !p.muted) || p.receiving_pc);
-            let stop = egui::Button::new(RichText::new("Stop everything").color(if busy { Color32::WHITE } else { MUTED }))
-                .fill(if busy { DANGER } else { theme::CARD })
+            let stop = egui::Button::new(RichText::new("Stop everything").color(if busy { Color32::WHITE } else { muted() }))
+                .fill(if busy { DANGER } else { theme::surface() })
                 .corner_radius(10.0)
                 .min_size(Vec2::new(ui.available_width(), 34.0));
             if ui
@@ -329,7 +343,7 @@ impl App {
             } else {
                 "Tap the big button on the phone to stream its sound here."
             })
-            .color(MUTED),
+            .color(muted()),
         );
         ui.add_space(14.0);
         if let Some(e) = &snap.error {
@@ -354,16 +368,16 @@ impl App {
         let idle: Vec<_> = snap.phones.iter().filter(|(_, p)| !p.online && !p.streaming).collect();
         if !idle.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new("Recently connected").color(MUTED));
+            ui.label(RichText::new("Recently connected").color(muted()));
             for (_, v) in idle {
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         avatar(ui, &v.name, 30.0, false);
                         ui.label(RichText::new(&v.name).strong());
-                        chip(ui, "Offline", MUTED);
+                        chip(ui, "Offline", muted());
                         if let Some((pct, _)) = v.battery {
-                            chip(ui, &format!("last seen at {pct}%"), MUTED);
+                            chip(ui, &format!("last seen at {pct}%"), muted());
                         }
                     });
                 });
@@ -371,7 +385,7 @@ impl App {
         }
         if settings.pause_pc_media && !snap.media_control {
             ui.add_space(8.0);
-            ui.label(RichText::new("Auto-pause is unavailable: no media-player connection (D-Bus).").small().color(MUTED));
+            ui.label(RichText::new("Auto-pause is unavailable: no media-player connection (D-Bus).").small().color(muted()));
         }
     }
 
@@ -381,14 +395,14 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(10), theme::mix(accent(), accent2(), 0.5));
-                icons::paint(ui.painter(), rect.shrink(9.0), Icon::Monitor, Color32::WHITE);
+                theme::accent_fill(ui.painter(), rect, theme::radius() as f32 * 0.8 + 2.0);
+                icons::paint(ui.painter(), rect.shrink(9.0), Icon::Monitor, on_accent());
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(format!("This PC · {}", snap.pc_name)).small().color(MUTED));
+                    ui.label(RichText::new(format!("This PC · {}", snap.pc_name)).small().color(muted()));
                     ui.label(RichText::new(if np.title.is_empty() { np.app.as_str() } else { np.title.as_str() }).size(16.0).strong());
                     let sub = [np.artist.as_str(), np.app.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-                    ui.label(RichText::new(sub).small().color(MUTED));
+                    ui.label(RichText::new(sub).small().color(muted()));
                 });
             });
         });
@@ -404,7 +418,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(if caller.is_empty() { "Incoming call" } else { caller }).size(17.0).strong());
-                    ui.label(RichText::new(format!("Ringing on {phone} · answer on the phone")).small().color(MUTED));
+                    ui.label(RichText::new(format!("Ringing on {phone} · answer on the phone")).small().color(muted()));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Silence ring").clicked() {
@@ -425,15 +439,15 @@ impl App {
                 }
             });
         });
-        ui.label(RichText::new("Notifications and calls from your phones. They leave this list when you read them on the phone.").color(MUTED));
+        ui.label(RichText::new("Notifications and calls from your phones. They leave this list when you read them on the phone.").color(muted()));
         ui.add_space(14.0);
         if snap.notes.is_empty() {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    icons::icon(ui, Icon::Bell, 40.0, MUTED);
+                    icons::icon(ui, Icon::Bell, 40.0, muted());
                     ui.label(RichText::new("Nothing new").size(16.0).strong());
-                    ui.label(RichText::new("On the phone, allow notification access in HeadsetBridge → Settings.").small().color(MUTED));
+                    ui.label(RichText::new("On the phone, allow notification access in HeadsetBridge → Settings.").small().color(muted()));
                 });
             });
         }
@@ -449,11 +463,11 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&n.app).small().strong().color(col));
-                            ui.label(RichText::new(format!("· {} · {}", n.phone, ago(n.at))).small().color(MUTED));
+                            ui.label(RichText::new(format!("· {} · {}", n.phone, ago(n.at))).small().color(muted()));
                         });
                         ui.label(RichText::new(&n.title).strong());
                         if !n.text.is_empty() {
-                            ui.label(RichText::new(&n.text).color(theme::mix(MUTED, TEXT, 0.5)));
+                            ui.label(RichText::new(&n.text).color(theme::mix(muted(), text(), 0.5)));
                         }
                     });
                 });
@@ -476,8 +490,8 @@ impl App {
                     let a = ((1.0 - phase) * 120.0) as u8;
                     p.circle_stroke(c, r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), a)));
                 }
-                p.circle_filled(c, 30.0, theme::mix(accent(), accent2(), 0.35));
-                icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(30.0)), Icon::Phone, Color32::WHITE);
+                theme::accent_fill(p, egui::Rect::from_center_size(c, Vec2::splat(60.0)), 30.0);
+                icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(30.0)), Icon::Phone, on_accent());
                 ui.label(RichText::new("Listening for phones").size(17.0).strong());
                 ui.label(
                     RichText::new(if snap.discoverable {
@@ -485,7 +499,7 @@ impl App {
                     } else {
                         "Automatic discovery is off. On your phone, enter one of these addresses:"
                     })
-                    .color(MUTED),
+                    .color(muted()),
                 );
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -519,19 +533,19 @@ impl App {
                         } else if v.playing() {
                             chip(ui, "● Playing", OK);
                         } else if v.streaming {
-                            chip(ui, "Streaming · silent", MUTED);
+                            chip(ui, "Streaming · silent", muted());
                         } else {
                             chip(ui, "Connected", OK);
                         }
                         if let Some((pct, charging)) = v.battery {
-                            let col = if charging { OK } else if pct <= 15 { DANGER } else { MUTED };
+                            let col = if charging { OK } else if pct <= 15 { DANGER } else { muted() };
                             chip(ui, &format!("{pct}%{}", if charging { " · charging" } else { "" }), col);
                         }
                         if let Some(l) = v.last_latency_ms {
                             chip(ui, &format!("≈ {l:.0} ms"), accent2());
                         }
                         if v.streaming {
-                            chip(ui, &format!("buffer {} ms", v.buffer_ms), MUTED);
+                            chip(ui, &format!("buffer {} ms", v.buffer_ms), muted());
                         }
                     });
                 });
@@ -554,8 +568,8 @@ impl App {
                 self.send(HubCmd::PcToPhone(fp, share));
             }
             ui.horizontal(|ui| {
-                let b = ui.add(egui::Button::new("").min_size(egui::vec2(44.0, 36.0)).fill(if v.muted { WARN.gamma_multiply(0.25) } else { CARD_HI }));
-                icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)), if v.muted { Icon::Muted } else { Icon::Speaker }, if v.muted { WARN } else { TEXT });
+                let b = ui.add(egui::Button::new("").min_size(egui::vec2(44.0, 36.0)).fill(if v.muted { WARN.gamma_multiply(0.25) } else { surface_hi() }));
+                icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)), if v.muted { Icon::Muted } else { Icon::Speaker }, if v.muted { WARN } else { text() });
                 if b.on_hover_text(if v.muted { "Unmute" } else { "Mute" }).clicked() {
                     self.send(HubCmd::SetMute(fp, !v.muted));
                 }
@@ -564,21 +578,21 @@ impl App {
                 if r.changed() {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
-                ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).monospace().color(MUTED));
+                ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).monospace().color(muted()));
             });
         });
     }
 
     /// The phone's media player, with previous / play-pause / next.
     fn media_row(&mut self, ui: &mut egui::Ui, fp: Fingerprint, np: &NowPlaying) {
-        egui::Frame::new().fill(CARD_HI).corner_radius(12).inner_margin(Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().fill(surface_hi()).corner_radius(12).inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new(if np.title.is_empty() { np.app.as_str() } else { np.title.as_str() }).strong());
                     let sub = [np.artist.as_str(), np.app.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-                    ui.label(RichText::new(sub).small().color(MUTED));
+                    ui.label(RichText::new(sub).small().color(muted()));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Next, false).on_hover_text("Next").clicked() {
@@ -597,7 +611,7 @@ impl App {
 
     fn phones_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.label(RichText::new("Phones").size(26.0).strong());
-        ui.label(RichText::new("Phones you approved can connect without asking again.").color(MUTED));
+        ui.label(RichText::new("Phones you approved can connect without asking again.").color(muted()));
         ui.add_space(14.0);
         if snap.trusted.is_empty() {
             theme::card().show(ui, |ui| {
@@ -614,7 +628,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new(name).strong());
-                        ui.label(RichText::new(format!("ID {}", &fp.to_hex()[..16])).small().monospace().color(MUTED));
+                        ui.label(RichText::new(format!("ID {}", &fp.to_hex()[..16])).small().monospace().color(muted()));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let armed = self.forget_armed == Some(*fp);
@@ -634,12 +648,26 @@ impl App {
                         match live {
                             Some(v) if v.streaming => chip(ui, "Streaming", OK),
                             Some(v) if v.online => chip(ui, "Connected", OK),
-                            _ => chip(ui, "Offline", MUTED),
+                            _ => chip(ui, "Offline", muted()),
                         }
                     });
                 });
             });
             ui.add_space(8.0);
+        }
+    }
+
+    fn appearance_page(&mut self, ui: &mut egui::Ui, mut s: Settings) {
+        let before = s.look.clone();
+        ui.label(RichText::new("Appearance").size(26.0).strong());
+        ui.label(RichText::new("Pick a theme, then make it yours. Changes apply instantly.").color(muted()));
+        ui.add_space(14.0);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            look_editor(ui, &mut s.look);
+        });
+        if s.look != before {
+            self.send(HubCmd::Settings(s));
         }
     }
 
@@ -650,13 +678,13 @@ impl App {
 
         section(ui, "Sound", |ui| {
             ui.label(RichText::new("Latency mode").strong());
-            ui.label(RichText::new("Applies the next time a phone starts streaming.").small().color(MUTED));
+            ui.label(RichText::new("Applies the next time a phone starts streaming.").small().color(muted()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 for m in [LatencyMode::Low, LatencyMode::Balanced, LatencyMode::Stable] {
                     let (name, help) = mode_label(m);
                     let sel = s.latency_mode == m;
-                    let b = egui::Button::new(RichText::new(name).color(if sel { Color32::WHITE } else { TEXT })).fill(if sel { accent() } else { CARD_HI });
+                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
                     if ui.add(b).on_hover_text(help).clicked() {
                         s.latency_mode = m;
                     }
@@ -694,25 +722,6 @@ impl App {
             percent_slider(ui, &mut s.default_volume, 0.0..=1.5, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
         });
 
-        section(ui, "Look", |ui| {
-            ui.label(RichText::new("Accent color").strong());
-            ui.horizontal(|ui| {
-                for (i, (name, a, b)) in theme::ACCENTS.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                    let p = ui.painter();
-                    p.circle_filled(rect.center(), 16.0, *a);
-                    p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 10.0, theme::mix(*a, *b, 0.8));
-                    if s.accent == i {
-                        p.circle_stroke(rect.center(), 17.5, Stroke::new(2.5, Color32::WHITE));
-                    }
-                    if resp.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        s.accent = i;
-                    }
-                }
-            });
-            ui.label(RichText::new(format!("{} · matches the phone app's palettes", theme::palette(s.accent).0)).small().color(MUTED));
-        });
-
         section(ui, "Startup", |ui| {
             let mut auto = self.autostart;
             toggle_row(ui, &mut auto, "Start at login", "Runs quietly in the background, ready for your phone.");
@@ -738,11 +747,11 @@ impl App {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(format!("HeadsetBridge {}", crate::update::CURRENT)).strong());
                     let (line, col) = match &upd {
-                        Upd::Idle => ("Not checked yet".to_string(), MUTED),
-                        Upd::Checking => ("Checking GitHub…".to_string(), MUTED),
+                        Upd::Idle => ("Not checked yet".to_string(), muted()),
+                        Upd::Checking => ("Checking GitHub…".to_string(), muted()),
                         Upd::UpToDate => ("You have the latest version".to_string(), OK),
                         Upd::Available(r) => (format!("Version {} is available", r.version), accent()),
-                        Upd::Installing(v) => (format!("Downloading and checking {v}…"), MUTED),
+                        Upd::Installing(v) => (format!("Downloading and checking {v}…"), muted()),
                         Upd::Installed(v) => (format!("{v} installed. Restart to use it."), OK),
                         Upd::Failed(e) => (e.clone(), DANGER),
                     };
@@ -750,12 +759,12 @@ impl App {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &upd {
                     Upd::Available(r) => {
-                        if ui.add(egui::Button::new(RichText::new("Install").color(Color32::WHITE)).fill(accent())).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Install").color(on_accent())).fill(accent())).clicked() {
                             self.run_update(ui.ctx(), Some(r.clone()));
                         }
                     }
                     Upd::Installed(_) => {
-                        if ui.add(egui::Button::new(RichText::new("Restart now").color(Color32::WHITE)).fill(accent())).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Restart now").color(on_accent())).fill(accent())).clicked() {
                             crate::update::restart();
                         }
                     }
@@ -771,7 +780,7 @@ impl App {
             });
             if let Upd::Available(r) = &upd {
                 if !r.notes.trim().is_empty() {
-                    ui.label(RichText::new(r.notes.trim()).small().color(MUTED));
+                    ui.label(RichText::new(r.notes.trim()).small().color(muted()));
                 }
             }
             toggle_row(ui, &mut s.check_updates, "Check for updates at start", "Asks GitHub for the latest release. Nothing is installed without your click.");
@@ -779,11 +788,11 @@ impl App {
 
         section(ui, "Network", |ui| {
             toggle_row(ui, &mut s.discoverable, "Let phones find this PC automatically", "Announces this PC on your local network (mDNS).");
-            ui.label(RichText::new(format!("Listening on UDP port {}", snap.port)).small().color(MUTED));
+            ui.label(RichText::new(format!("Listening on UDP port {}", snap.port)).small().color(muted()));
         });
 
         ui.add_space(8.0);
-        ui.label(RichText::new(format!("HeadsetBridge {} · free and open", env!("CARGO_PKG_VERSION"))).small().color(MUTED));
+        ui.label(RichText::new(format!("HeadsetBridge {} · free and open", env!("CARGO_PKG_VERSION"))).small().color(muted()));
 
         if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
@@ -792,7 +801,8 @@ impl App {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.label(RichText::new(title.to_uppercase()).small().strong().color(accent2()));
+    ui.add_space(4.0);
+    ui.label(RichText::new(title).size(13.0).strong().color(muted()));
     ui.add_space(2.0);
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -806,14 +816,14 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool 
     let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || selected, 0.12);
     let p = ui.painter();
     if hover > 0.0 {
-        let fill = if selected { accent().gamma_multiply(0.22) } else { CARD_HI.gamma_multiply(hover) };
+        let fill = if selected { accent().gamma_multiply(0.22) } else { surface_hi().gamma_multiply(hover) };
         p.rect_filled(rect, CornerRadius::same(10), fill);
     }
     if selected {
         let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 10.0), egui::vec2(3.0, 20.0));
         p.rect_filled(bar, CornerRadius::same(2), accent());
     }
-    let col = if selected { TEXT } else { theme::mix(MUTED, TEXT, hover) };
+    let col = if selected { text() } else { theme::mix(muted(), text(), hover) };
     icons::paint(p, egui::Rect::from_center_size(rect.left_center() + egui::vec2(24.0, 0.0), Vec2::splat(20.0)), icon, col);
     p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
     ui.add_space(2.0);
@@ -821,8 +831,8 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool 
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: Icon, primary: bool) -> egui::Response {
-    let b = ui.add(egui::Button::new("").min_size(egui::vec2(34.0, 30.0)).fill(if primary { accent() } else { CARD_HI }));
-    icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(16.0)), icon, Color32::WHITE);
+    let b = ui.add(egui::Button::new("").min_size(egui::vec2(34.0, 30.0)).fill(if primary { accent() } else { surface_hi() }));
+    icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(16.0)), icon, if primary { on_accent() } else { text() });
     b.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -840,7 +850,7 @@ fn status_line(ui: &mut egui::Ui, dot: Color32, text: &str) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 4.0, dot);
-        ui.label(RichText::new(text).small().color(MUTED));
+        ui.label(RichText::new(text).small().color(muted()));
     });
 }
 
@@ -851,7 +861,7 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
 }
 
 fn chip_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).monospace()).fill(CARD_HI).stroke(Stroke::new(1.0, BORDER)).corner_radius(99))
+    ui.add(egui::Button::new(RichText::new(text).monospace()).fill(surface_hi()).stroke(Stroke::new(1.0, border())).corner_radius(99))
 }
 
 fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
@@ -863,16 +873,17 @@ fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
         let glow = 0.5 + 0.5 * (t * 3.0).sin();
         p.circle_stroke(c, size / 2.0 + 2.0, Stroke::new(2.0, OK.gamma_multiply(0.4 + 0.5 * glow)));
     }
-    p.circle_filled(c, size / 2.0, theme::mix(accent(), accent2(), 0.3));
+    p.circle_filled(c, size / 2.0, accent().gamma_multiply(0.18));
+    p.circle_stroke(c, size / 2.0, Stroke::new(1.0, accent().gamma_multiply(0.45)));
     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), Color32::WHITE);
+    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.42), accent());
 }
 
 /// Bar meter: 40 rounded bars, height follows the level with a gentle wave so it feels alive.
 fn meter(ui: &mut egui::Ui, level: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(16, 19, 25));
+    p.rect_filled(rect, CornerRadius::same(10), theme::well());
     let n = 40;
     let gap = 3.0;
     let w = (rect.width() - 16.0 - gap * (n as f32 - 1.0)) / n as f32;
@@ -884,7 +895,7 @@ fn meter(ui: &mut egui::Ui, level: f32) {
         let h = (4.0 + (rect.height() - 14.0) * lvl * wave).max(4.0);
         let bar = egui::Rect::from_center_size(egui::pos2(x + w / 2.0, rect.center().y), egui::vec2(w, h));
         let col = theme::mix(accent(), accent2(), k as f32 / n as f32);
-        p.rect_filled(bar, CornerRadius::same(2), if lvl > 0.01 { col } else { BORDER });
+        p.rect_filled(bar, CornerRadius::same(2), if lvl > 0.01 { col } else { border() });
     }
 }
 
@@ -896,7 +907,7 @@ fn toggle_row(ui: &mut egui::Ui, on: &mut bool, title: &str, help: &str) {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(title).strong());
-                ui.label(RichText::new(help).small().color(MUTED));
+                ui.label(RichText::new(help).small().color(muted()));
             });
         });
     });
@@ -912,7 +923,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(13), theme::mix(CARD_HI, accent(), t));
+    p.rect_filled(rect, CornerRadius::same(13), theme::mix(surface_hi(), accent(), t));
     let x = egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t);
     p.circle_filled(egui::pos2(x, rect.center().y), 10.0, Color32::WHITE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -935,7 +946,7 @@ mod tests {
 /// Our own title bar: the window has no system frame, so it looks the same everywhere.
 fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
     use egui::{Align2, FontId, Sense, Vec2, ViewportCommand as V};
-    egui::Panel::top("title").exact_size(38.0).frame(egui::Frame::new().fill(SIDEBAR)).show(ui, |ui| {
+    egui::Panel::top("title").exact_size(38.0).frame(egui::Frame::new().fill(sidebar())).show(ui, |ui| {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         let bar = ui.interact(rect, egui::Id::unique("hb_title_drag"), Sense::click_and_drag());
@@ -947,9 +958,9 @@ fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
             ctx.send_viewport_cmd(V::Maximized(!maximized));
         }
         let p = ui.painter();
-        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", FontId::proportional(13.0), theme::MUTED);
+        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", FontId::proportional(13.0), muted());
         if !pc_name.is_empty() {
-            p.text(rect.center(), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), theme::MUTED.gamma_multiply(0.7));
+            p.text(rect.center(), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), muted().gamma_multiply(0.7));
         }
         // Buttons, right to left: close, maximize, minimize.
         let size = Vec2::new(46.0, rect.height());
@@ -958,10 +969,10 @@ fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
             let resp = ui.interact(r, egui::Id::unique(("hb_title_btn", kind)), Sense::click());
             let hover = resp.hovered();
             if hover {
-                let fill = if kind == 0 { theme::DANGER } else { theme::CARD_HI };
+                let fill = if kind == 0 { theme::DANGER } else { surface_hi() };
                 ui.painter().rect_filled(r, 0.0, fill);
             }
-            let col = if hover { theme::TEXT } else { theme::MUTED };
+            let col = if hover { text() } else { muted() };
             let st = egui::Stroke::new(1.3, col);
             let c = r.center();
             let d = 5.0;
@@ -1024,11 +1035,157 @@ fn percent_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusiv
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new(title));
-            ui.label(RichText::new(help).small().color(MUTED));
+            ui.label(RichText::new(help).small().color(muted()));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true));
-            ui.label(RichText::new(format!("{:.0}%", *v * 100.0)).color(MUTED));
+            ui.label(RichText::new(format!("{:.0}%", *v * 100.0)).color(muted()));
         });
     });
+}
+
+/// Theme gallery plus full control over every color (with transparency) and shape.
+fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look) {
+    ui.label(RichText::new("Theme").strong());
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
+        for p in theme::PRESETS {
+            let l = theme::preset(p.0).unwrap();
+            let selected = look.preset == p.0;
+            if preset_tile(ui, &l, selected).clicked() {
+                *look = l;
+            }
+        }
+    });
+    let base = theme::preset(&look.preset);
+    let modified = base.as_ref().is_some_and(|b| b != look);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(if modified { format!("{} · customized", look.preset) } else { look.preset.clone() }).small().color(muted()));
+        if modified {
+            if ui.small_button("Reset").on_hover_text("Back to the preset's colors").clicked() {
+                *look = base.clone().unwrap();
+            }
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Colors").strong());
+    ui.label(RichText::new("Click a swatch for the full picker, or type a hex code. The last two digits are opacity (#RRGGBBAA).").small().color(muted()));
+    ui.add_space(4.0);
+    egui::Grid::new("look_colors").num_columns(3).spacing([14.0, 10.0]).show(ui, |ui| {
+        for (label, c) in [
+            ("Accent", &mut look.accent),
+            ("Second accent", &mut look.accent2),
+            ("Background", &mut look.background),
+            ("Cards", &mut look.surface),
+            ("Text", &mut look.text),
+        ] {
+            ui.label(label);
+            color_edit(ui, label, c);
+            ui.label(RichText::new(format!("{:.0}% opaque", c[3] as f32 / 2.55)).small().color(muted()));
+            ui.end_row();
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Shape and depth").strong());
+    let mut r = look.radius as f32;
+    if percentless_slider(ui, &mut r, 0.0..=24.0, "Corner roundness", &format!("{} px", look.radius)) {
+        look.radius = r.round() as u8;
+    }
+    let mut win = look.background[3] as f32;
+    let label = format!("{:.0}%", win / 2.55);
+    if percentless_slider(ui, &mut win, 60.0..=255.0, "Window opacity", &label) {
+        look.background[3] = win.round() as u8;
+    }
+    let mut card = look.surface[3] as f32;
+    let label = format!("{:.0}%", card / 2.55);
+    if percentless_slider(ui, &mut card, 0.0..=255.0, "Card opacity", &label) {
+        look.surface[3] = card.round() as u8;
+    }
+    toggle_row(ui, &mut look.gradients, "Gradients", "Blend the two accents on the logo and the big buttons.");
+    ui.label(RichText::new("Window opacity needs a desktop with compositing (GNOME, KDE).").small().color(muted()));
+}
+
+/// A small preview of a theme: its background, a card, both accents and text.
+fn preset_tile(ui: &mut egui::Ui, l: &theme::Look, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(116.0, 86.0), Sense::click());
+    let p = ui.painter();
+    let r = CornerRadius::same(12);
+    // Checkerboard under translucent themes, so transparency is visible.
+    if l.background[3] < 255 || l.surface[3] < 255 {
+        p.rect_filled(rect, r, Color32::from_gray(40));
+        let s = 8.0;
+        let (cols, rows) = ((rect.width() / s) as i32, (rect.height() / s) as i32);
+        for y in 0..rows {
+            for x in 0..cols {
+                if (x + y) % 2 == 0 {
+                    let cell = egui::Rect::from_min_size(rect.min + egui::vec2(x as f32 * s, y as f32 * s), egui::vec2(s, s)).intersect(rect.shrink(2.0));
+                    p.rect_filled(cell, 0.0, Color32::from_gray(70));
+                }
+            }
+        }
+    }
+    p.rect_filled(rect, r, theme::c32(l.background));
+    let card = egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(rect.width() - 20.0, 44.0));
+    p.rect_filled(card, CornerRadius::same(8), theme::c32(l.surface));
+    let bar = egui::Rect::from_min_size(card.min + egui::vec2(10.0, 12.0), egui::vec2(46.0, 7.0));
+    p.rect_filled(bar, CornerRadius::same(4), theme::c32(l.text));
+    let bar2 = egui::Rect::from_min_size(card.min + egui::vec2(10.0, 25.0), egui::vec2(30.0, 6.0));
+    p.rect_filled(bar2, CornerRadius::same(3), theme::mix(theme::c32(l.text), theme::c32(l.background), 0.5));
+    p.circle_filled(egui::pos2(card.right() - 28.0, card.center().y), 8.0, theme::c32(l.accent));
+    p.circle_filled(egui::pos2(card.right() - 13.0, card.center().y), 5.0, theme::c32(l.accent2));
+    p.text(
+        egui::pos2(rect.left() + 12.0, rect.bottom() - 15.0),
+        egui::Align2::LEFT_CENTER,
+        &l.preset,
+        egui::FontId::proportional(12.5),
+        theme::c32(l.text),
+    );
+    let ring = if selected { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, muted()) } else { Stroke::new(1.0, border()) };
+    p.rect_stroke(rect.expand(if selected { 2.0 } else { 0.0 }), CornerRadius::same(14), ring, egui::StrokeKind::Outside);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Swatch (full RGBA picker) plus a hex field that accepts #RRGGBB or #RRGGBBAA.
+fn color_edit(ui: &mut egui::Ui, id: &str, c: &mut [u8; 4]) {
+    ui.horizontal(|ui| {
+        let mut col = theme::c32(*c);
+        if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::BlendOrAdditive).changed() {
+            *c = col.to_srgba_unmultiplied();
+        }
+        let key = egui::Id::unique(("hex", id));
+        let shown = theme::to_hex(*c);
+        let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| shown.clone());
+        let resp = ui.add_sized([104.0, 28.0], egui::TextEdit::singleline(&mut buf).font(egui::TextStyle::Monospace).text_color(text()));
+        if resp.changed() {
+            if let Some(v) = theme::parse_hex(&buf) {
+                *c = v;
+            }
+        }
+        if resp.has_focus() {
+            ui.data_mut(|d| d.insert_temp(key, buf));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(key));
+        }
+    });
+}
+
+/// A labelled slider with a custom value text.
+fn percentless_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, title: &str, value: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(value).color(muted()));
+            changed = ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true)).changed();
+        });
+    });
+    changed
 }

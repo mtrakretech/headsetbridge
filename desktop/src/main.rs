@@ -86,7 +86,7 @@ fn main() {
             .with_min_inner_size([760.0, 520.0])
             .with_title("HeadsetBridge")
             .with_decorations(false)
-            .with_transparent(false)
+            .with_transparent(true)
             .with_app_id("app.headsetbridge")
             .with_icon(icon),
         ..Default::default()
