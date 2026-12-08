@@ -1,0 +1,6 @@
+/target
+.superpowers/
+*.apk
+local.properties
+.gradle/
+build/
