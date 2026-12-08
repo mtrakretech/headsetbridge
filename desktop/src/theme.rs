@@ -252,23 +252,33 @@ pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, a: Color3
         (rect.left_top() + egui::vec2(r, r), 180.0),
         (rect.right_top() + egui::vec2(-r, r), 270.0),
     ];
+    // Points round the outline, each with its outward direction, for a smooth edge.
     let mut pts = Vec::new();
     for (c, start) in corners {
-        for i in 0..=8 {
-            let ang = (start + i as f32 * 90.0 / 8.0).to_radians();
-            pts.push(c + egui::vec2(ang.cos(), ang.sin()) * r);
+        for i in 0..=12 {
+            let ang = (start + i as f32 * 90.0 / 12.0).to_radians();
+            let n = egui::vec2(ang.cos(), ang.sin());
+            pts.push((c + n * r, n));
         }
     }
     let span = (rect.width() + rect.height()).max(1.0);
     let color = |pt: egui::Pos2| mix(a, b, ((pt.x - rect.left()) + (pt.y - rect.top())) / span);
+    // A one-pixel ring fading to transparent: the anti-aliasing egui gives its own shapes.
+    let f = 1.0 / p.pixels_per_point();
     let mut mesh = Mesh::default();
     mesh.vertices.push(Vertex { pos: rect.center(), uv: WHITE_UV, color: color(rect.center()) });
-    for &pt in &pts {
-        mesh.vertices.push(Vertex { pos: pt, uv: WHITE_UV, color: color(pt) });
+    for &(pt, n) in &pts {
+        let inner = pt - n * (f / 2.0);
+        mesh.vertices.push(Vertex { pos: inner, uv: WHITE_UV, color: color(inner) });
+        mesh.vertices.push(Vertex { pos: pt + n * (f / 2.0), uv: WHITE_UV, color: Color32::TRANSPARENT });
     }
     let n = pts.len() as u32;
     for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        let j = (i + 1) % n;
+        let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
+        mesh.add_triangle(0, ii, ji);
+        mesh.add_triangle(ii, io, jo);
+        mesh.add_triangle(ii, jo, ji);
     }
     p.add(mesh);
 }
