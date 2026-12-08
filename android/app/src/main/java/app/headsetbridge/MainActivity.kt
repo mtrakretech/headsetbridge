@@ -12,6 +12,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.headsetbridge.capture.CaptureService
 import app.headsetbridge.core.CoreBridge
@@ -42,7 +44,8 @@ class MainActivity : ComponentActivity() {
         }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) permissionLauncher.launch(wanted.toTypedArray())
         setContent {
-            HbTheme {
+            val accent by CoreBridge.settings.accent.collectAsStateWithLifecycle()
+            HbTheme(accent) {
                 HomeScreen(onStartStreaming = ::startStreaming, onStopStreaming = { CaptureService.stop(this) })
             }
         }

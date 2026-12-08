@@ -1,10 +1,13 @@
-//! The HeadsetBridge window: sidebar (Home / Phones / Settings), live phone cards with
-//! level meters and controls, pairing dialog.
+//! The HeadsetBridge window: sidebar (Home / Phones / Alerts / Settings), live phone cards
+//! with level meters, media controls and PC-sound sharing, a call banner, pairing dialog.
 
 use crate::icons::{self, Icon};
+use crate::media::NowPlaying;
+use crate::notes::Note;
 use crate::receiver::{Hub, HubCmd, PhoneView};
+use hb_core::proto::MediaCmd;
 use crate::settings::Settings;
-use crate::theme::{self, ACCENT, ACCENT2, BORDER, CARD_HI, DANGER, MUTED, OK, SIDEBAR, TEXT, WARN};
+use crate::theme::{self, accent, accent2, BORDER, CARD_HI, DANGER, MUTED, OK, SIDEBAR, TEXT, WARN};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use hb_core::audio::LatencyMode;
 use hb_core::identity::Fingerprint;
@@ -17,6 +20,7 @@ use std::time::Duration;
 enum Page {
     Home,
     Phones,
+    Alerts,
     Settings,
 }
 
@@ -64,6 +68,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let settings = self.hub.state.lock().unwrap().settings.clone();
+        theme::set_accent(&ctx, settings.accent);
         if ctx.input(|i| i.viewport().close_requested())
             && settings.close_to_tray
             && self.tray_ok.load(Ordering::Relaxed)
@@ -76,7 +81,7 @@ impl eframe::App for App {
         let snap = {
             let s = self.hub.state.lock().unwrap();
             let mut phones: Vec<_> = s.phones.iter().map(|(fp, v)| (*fp, v.clone())).collect();
-            phones.sort_by(|a, b| b.1.streaming.cmp(&a.1.streaming).then(a.1.name.cmp(&b.1.name)));
+            phones.sort_by(|a, b| b.1.streaming.cmp(&a.1.streaming).then(b.1.online.cmp(&a.1.online)).then(a.1.name.cmp(&b.1.name)));
             Snapshot {
                 port: s.port,
                 error: s.error.clone(),
@@ -87,6 +92,12 @@ impl eframe::App for App {
                 media_control: s.media_control,
                 pc_playing: s.pc_playing,
                 pc_name: s.pc_name.clone(),
+                pc_now_playing: s.pc_now_playing.clone(),
+                notes: s.notes.list().to_vec(),
+                ringing: s.ringing.clone().map(|(fp, caller)| {
+                    let phone = s.phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
+                    (phone, caller)
+                }),
             }
         };
 
@@ -97,9 +108,13 @@ impl eframe::App for App {
             .show(ui, |ui| self.sidebar(ui, &snap));
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(32, 26))).show(ui, |ui| {
+            if let Some((phone, caller)) = &snap.ringing {
+                self.call_banner(ui, phone, caller);
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
                 Page::Home => self.home(ui, &snap, &settings),
                 Page::Phones => self.phones_page(ui, &snap),
+                Page::Alerts => self.alerts_page(ui, &snap),
                 Page::Settings => self.settings_page(ui, &snap, settings.clone()),
             });
         });
@@ -109,7 +124,7 @@ impl eframe::App for App {
                 ui.set_width(380.0);
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
-                    icons::icon(ui, Icon::Phone, 44.0, ACCENT2);
+                    icons::icon(ui, Icon::Phone, 44.0, accent2());
                     ui.label(RichText::new("Pair new phone?").size(22.0).strong());
                     ui.label(RichText::new(format!("{} wants to play its audio on this PC.", p.name)).color(MUTED));
                     ui.add_space(10.0);
@@ -125,7 +140,7 @@ impl eframe::App for App {
                         if ui.add_sized([w, 40.0], egui::Button::new("Not now")).clicked() {
                             self.send(HubCmd::Reject(p.fp));
                         }
-                        if ui.add_sized([w, 40.0], egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        if ui.add_sized([w, 40.0], egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(accent())).clicked() {
                             self.send(HubCmd::Approve(p.fp, p.name.clone()));
                         }
                     });
@@ -134,7 +149,7 @@ impl eframe::App for App {
         }
 
         // Keep meters and pulses moving while something is live.
-        let live = snap.phones.iter().any(|(_, p)| p.streaming) || snap.phones.is_empty();
+        let live = snap.phones.iter().any(|(_, p)| p.streaming) || snap.phones.is_empty() || snap.ringing.is_some();
         if live {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -151,6 +166,10 @@ struct Snapshot {
     media_control: bool,
     pc_playing: bool,
     pc_name: String,
+    pc_now_playing: Option<NowPlaying>,
+    notes: Vec<Note>,
+    /// (phone name, caller) while a call rings.
+    ringing: Option<(String, String)>,
 }
 
 impl App {
@@ -158,8 +177,8 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
             let p = ui.painter();
-            p.circle_filled(rect.center(), 17.0, ACCENT);
-            p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 12.0, theme::mix(ACCENT, ACCENT2, 0.7));
+            p.circle_filled(rect.center(), 17.0, accent());
+            p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 12.0, theme::mix(accent(), accent2(), 0.7));
             icons::paint(p, rect.shrink(6.0), Icon::Headphones, Color32::WHITE);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -168,7 +187,13 @@ impl App {
             });
         });
         ui.add_space(22.0);
-        for (page, icon, label) in [(Page::Home, Icon::Home, "Home"), (Page::Phones, Icon::Phone, "Phones"), (Page::Settings, Icon::Gear, "Settings")] {
+        let alerts = if snap.notes.is_empty() { "Alerts".to_string() } else { format!("Alerts  ·  {}", snap.notes.len()) };
+        for (page, icon, label) in [
+            (Page::Home, Icon::Home, "Home"),
+            (Page::Phones, Icon::Phone, "Phones"),
+            (Page::Alerts, Icon::Bell, alerts.as_str()),
+            (Page::Settings, Icon::Gear, "Settings"),
+        ] {
             if nav_item(ui, icon, label, self.page == page) {
                 self.page = page;
             }
@@ -182,7 +207,7 @@ impl App {
             };
             status_line(ui, dot, &text);
             if snap.discoverable {
-                status_line(ui, ACCENT2, "Visible to phones");
+                status_line(ui, accent2(), "Visible to phones");
             }
             if snap.pc_playing {
                 status_line(ui, WARN, "PC media playing");
@@ -191,13 +216,16 @@ impl App {
     }
 
     fn home(&mut self, ui: &mut egui::Ui, snap: &Snapshot, settings: &Settings) {
-        let streaming: Vec<_> = snap.phones.iter().filter(|(_, p)| p.streaming).collect();
-        ui.label(RichText::new(if streaming.is_empty() { "Waiting for your phone" } else { "Now playing" }).size(26.0).strong());
+        let online: Vec<_> = snap.phones.iter().filter(|(_, p)| p.online || p.streaming).collect();
+        let streaming = online.iter().any(|(_, p)| p.streaming);
+        ui.label(RichText::new(if online.is_empty() { "Waiting for your phone" } else if streaming { "Now playing" } else { "Connected" }).size(26.0).strong());
         ui.label(
-            RichText::new(if streaming.is_empty() {
-                "Start streaming in the HeadsetBridge app on your phone. Its sound comes out here."
-            } else {
+            RichText::new(if online.is_empty() {
+                "Open HeadsetBridge on your phone. Its sound, notifications and calls come here."
+            } else if streaming {
                 "Phone audio is playing through this PC's output."
+            } else {
+                "Tap the big button on the phone to stream its sound here."
             })
             .color(MUTED),
         );
@@ -209,14 +237,19 @@ impl App {
             });
             ui.add_space(10.0);
         }
-        if streaming.is_empty() {
+        if online.is_empty() {
             self.empty_state(ui, snap);
+            ui.add_space(12.0);
         }
-        for (fp, view) in snap.phones.iter().filter(|(_, p)| p.streaming) {
+        for (fp, view) in &online {
             self.phone_card(ui, *fp, view);
             ui.add_space(12.0);
         }
-        let idle: Vec<_> = snap.phones.iter().filter(|(_, p)| !p.streaming).collect();
+        if let Some(np) = &snap.pc_now_playing {
+            self.pc_card(ui, snap, np);
+            ui.add_space(12.0);
+        }
+        let idle: Vec<_> = snap.phones.iter().filter(|(_, p)| !p.online && !p.streaming).collect();
         if !idle.is_empty() {
             ui.add_space(6.0);
             ui.label(RichText::new("Recently connected").color(MUTED));
@@ -226,7 +259,10 @@ impl App {
                     ui.horizontal(|ui| {
                         avatar(ui, &v.name, 30.0, false);
                         ui.label(RichText::new(&v.name).strong());
-                        chip(ui, "Idle", MUTED);
+                        chip(ui, "Offline", MUTED);
+                        if let Some((pct, _)) = v.battery {
+                            chip(ui, &format!("last seen at {pct}%"), MUTED);
+                        }
                     });
                 });
             }
@@ -234,6 +270,93 @@ impl App {
         if settings.pause_pc_media && !snap.media_control {
             ui.add_space(8.0);
             ui.label(RichText::new("Auto-pause is unavailable: no media-player connection (D-Bus).").small().color(MUTED));
+        }
+    }
+
+    /// What this PC is playing, with buttons (they also work from the phone).
+    fn pc_card(&mut self, ui: &mut egui::Ui, snap: &Snapshot, np: &NowPlaying) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(10), theme::mix(accent(), accent2(), 0.5));
+                icons::paint(ui.painter(), rect.shrink(9.0), Icon::Monitor, Color32::WHITE);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(format!("This PC · {}", snap.pc_name)).small().color(MUTED));
+                    ui.label(RichText::new(if np.title.is_empty() { np.app.as_str() } else { np.title.as_str() }).size(16.0).strong());
+                    let sub = [np.artist.as_str(), np.app.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                    ui.label(RichText::new(sub).small().color(MUTED));
+                });
+            });
+        });
+    }
+
+    fn call_banner(&mut self, ui: &mut egui::Ui, phone: &str, caller: &str) {
+        let t = ui.input(|i| i.time) as f32;
+        let pulse = 0.5 + 0.5 * (t * 4.0).sin();
+        egui::Frame::new().fill(theme::mix(OK.gamma_multiply(0.18), OK.gamma_multiply(0.3), pulse)).corner_radius(16).stroke(Stroke::new(1.0, OK)).inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icons::icon(ui, Icon::Call, 30.0, OK);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(if caller.is_empty() { "Incoming call" } else { caller }).size(17.0).strong());
+                    ui.label(RichText::new(format!("Ringing on {phone} · answer on the phone")).small().color(MUTED));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Silence ring").clicked() {
+                        self.send(HubCmd::StopRinging);
+                    }
+                });
+            });
+        });
+        ui.add_space(14.0);
+    }
+
+    fn alerts_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Alerts").size(26.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !snap.notes.is_empty() && ui.button("Clear all").clicked() {
+                    self.send(HubCmd::ClearNotes);
+                }
+            });
+        });
+        ui.label(RichText::new("Notifications and calls from your phones. They leave this list when you read them on the phone.").color(MUTED));
+        ui.add_space(14.0);
+        if snap.notes.is_empty() {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    icons::icon(ui, Icon::Bell, 40.0, MUTED);
+                    ui.label(RichText::new("Nothing new").size(16.0).strong());
+                    ui.label(RichText::new("On the phone, allow notification access in HeadsetBridge → Settings.").small().color(MUTED));
+                });
+            });
+        }
+        for n in &snap.notes {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    let col = if n.call { OK } else { accent() };
+                    ui.painter().circle_filled(rect.center(), 18.0, col.gamma_multiply(0.22));
+                    icons::paint(ui.painter(), rect.shrink(8.0), if n.call { Icon::Call } else { Icon::Bell }, col);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&n.app).small().strong().color(col));
+                            ui.label(RichText::new(format!("· {} · {}", n.phone, ago(n.at))).small().color(MUTED));
+                        });
+                        ui.label(RichText::new(&n.title).strong());
+                        if !n.text.is_empty() {
+                            ui.label(RichText::new(&n.text).color(theme::mix(MUTED, TEXT, 0.5)));
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
         }
     }
 
@@ -249,9 +372,9 @@ impl App {
                     let phase = ((t * 0.5 + k as f32 / 3.0) % 1.0).max(0.0);
                     let r = 30.0 + phase * 55.0;
                     let a = ((1.0 - phase) * 120.0) as u8;
-                    p.circle_stroke(c, r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), a)));
+                    p.circle_stroke(c, r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), a)));
                 }
-                p.circle_filled(c, 30.0, theme::mix(ACCENT, ACCENT2, 0.35));
+                p.circle_filled(c, 30.0, theme::mix(accent(), accent2(), 0.35));
                 icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(30.0)), Icon::Phone, Color32::WHITE);
                 ui.label(RichText::new("Listening for phones").size(17.0).strong());
                 ui.label(
@@ -287,26 +410,47 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(&v.name).size(17.0).strong());
                     ui.horizontal(|ui| {
-                        if v.muted {
+                        if v.receiving_pc {
+                            chip(ui, "Hearing this PC", accent2());
+                        } else if v.muted {
                             chip(ui, "Muted", WARN);
                         } else if v.playing() {
                             chip(ui, "● Playing", OK);
+                        } else if v.streaming {
+                            chip(ui, "Streaming · silent", MUTED);
                         } else {
-                            chip(ui, "Connected · silent", MUTED);
+                            chip(ui, "Connected", OK);
+                        }
+                        if let Some((pct, charging)) = v.battery {
+                            let col = if charging { OK } else if pct <= 15 { DANGER } else { MUTED };
+                            chip(ui, &format!("{pct}%{}", if charging { " · charging" } else { "" }), col);
                         }
                         if let Some(l) = v.last_latency_ms {
-                            chip(ui, &format!("≈ {l:.0} ms"), ACCENT2);
+                            chip(ui, &format!("≈ {l:.0} ms"), accent2());
                         }
-                        chip(ui, &format!("buffer {} ms", v.buffer_ms), MUTED);
+                        if v.streaming {
+                            chip(ui, &format!("buffer {} ms", v.buffer_ms), MUTED);
+                        }
                     });
                 });
             });
             ui.add_space(10.0);
-            let target = if v.muted { 0.0 } else { v.level };
-            let m = self.meters.entry(fp).or_insert(0.0);
-            *m = if target > *m { target } else { *m * 0.86 + target * 0.14 };
-            meter(ui, *m);
-            ui.add_space(10.0);
+            if v.streaming {
+                let target = if v.muted || v.receiving_pc { 0.0 } else { v.level };
+                let m = self.meters.entry(fp).or_insert(0.0);
+                *m = if target > *m { target } else { *m * 0.86 + target * 0.14 };
+                meter(ui, *m);
+                ui.add_space(10.0);
+            }
+            if let Some(np) = &v.now_playing {
+                self.media_row(ui, fp, np);
+                ui.add_space(8.0);
+            }
+            let mut share = v.receiving_pc;
+            toggle_row(ui, &mut share, "Send this PC's sound to the phone", "The phone plays everything this PC plays; the PC goes quiet.");
+            if share != v.receiving_pc {
+                self.send(HubCmd::PcToPhone(fp, share));
+            }
             ui.horizontal(|ui| {
                 let b = ui.add(egui::Button::new("").min_size(egui::vec2(44.0, 36.0)).fill(if v.muted { WARN.gamma_multiply(0.25) } else { CARD_HI }));
                 icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)), if v.muted { Icon::Muted } else { Icon::Speaker }, if v.muted { WARN } else { TEXT });
@@ -319,6 +463,32 @@ impl App {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
                 ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).monospace().color(MUTED));
+            });
+        });
+    }
+
+    /// The phone's media player, with previous / play-pause / next.
+    fn media_row(&mut self, ui: &mut egui::Ui, fp: Fingerprint, np: &NowPlaying) {
+        egui::Frame::new().fill(CARD_HI).corner_radius(12).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(if np.title.is_empty() { np.app.as_str() } else { np.title.as_str() }).strong());
+                    let sub = [np.artist.as_str(), np.app.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                    ui.label(RichText::new(sub).small().color(MUTED));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Next, false).on_hover_text("Next").clicked() {
+                        self.send(HubCmd::PhoneMedia(fp, MediaCmd::Next));
+                    }
+                    if icon_button(ui, if np.playing { Icon::Pause } else { Icon::Play }, true).on_hover_text("Play / pause").clicked() {
+                        self.send(HubCmd::PhoneMedia(fp, MediaCmd::PlayPause));
+                    }
+                    if icon_button(ui, Icon::Prev, false).on_hover_text("Previous").clicked() {
+                        self.send(HubCmd::PhoneMedia(fp, MediaCmd::Previous));
+                    }
+                });
             });
         });
     }
@@ -361,6 +531,7 @@ impl App {
                         }
                         match live {
                             Some(v) if v.streaming => chip(ui, "Streaming", OK),
+                            Some(v) if v.online => chip(ui, "Connected", OK),
                             _ => chip(ui, "Offline", MUTED),
                         }
                     });
@@ -383,7 +554,7 @@ impl App {
                 for m in [LatencyMode::Low, LatencyMode::Balanced, LatencyMode::Stable] {
                     let (name, help) = mode_label(m);
                     let sel = s.latency_mode == m;
-                    let b = egui::Button::new(RichText::new(name).color(if sel { Color32::WHITE } else { TEXT })).fill(if sel { ACCENT } else { CARD_HI });
+                    let b = egui::Button::new(RichText::new(name).color(if sel { Color32::WHITE } else { TEXT })).fill(if sel { accent() } else { CARD_HI });
                     if ui.add(b).on_hover_text(help).clicked() {
                         s.latency_mode = m;
                     }
@@ -399,6 +570,40 @@ impl App {
                 if snap.media_control { "Music and videos on this PC pause, then resume 3 s after the phone goes quiet." } else { "Unavailable: media players can't be reached over D-Bus." },
             );
             toggle_row(ui, &mut s.pause_phone_when_pc_plays, "Pause phone media while the PC plays", "When you start something on this PC, the phone's music or video pauses.");
+        });
+
+        section(ui, "Notifications & calls", |ui| {
+            toggle_row(ui, &mut s.notify_desktop, "Show phone notifications on this PC", "Messages and calls appear as desktop notifications.");
+            toggle_row(ui, &mut s.notify_sound, "Chime in the headset", "A soft two-note chime for each new notification.");
+            toggle_row(ui, &mut s.ring_on_calls, "Ring in the headset for calls", "Rings until you answer or decline on the phone (at most 45 s).");
+        });
+
+        section(ui, "PC sound to phones", |ui| {
+            toggle_row(
+                ui,
+                &mut s.mute_pc_while_sending,
+                "Silence this PC while a phone plays its sound",
+                "The PC's speakers or headset go quiet; restored when sharing stops or the app quits.",
+            );
+        });
+
+        section(ui, "Look", |ui| {
+            ui.label(RichText::new("Accent color").strong());
+            ui.horizontal(|ui| {
+                for (i, (name, a, b)) in theme::ACCENTS.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    let p = ui.painter();
+                    p.circle_filled(rect.center(), 16.0, *a);
+                    p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 10.0, theme::mix(*a, *b, 0.8));
+                    if s.accent == i {
+                        p.circle_stroke(rect.center(), 17.5, Stroke::new(2.5, Color32::WHITE));
+                    }
+                    if resp.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        s.accent = i;
+                    }
+                }
+            });
+            ui.label(RichText::new(format!("{} · matches the phone app's palettes", theme::palette(s.accent).0)).small().color(MUTED));
         });
 
         section(ui, "Startup", |ui| {
@@ -435,7 +640,7 @@ impl App {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.label(RichText::new(title.to_uppercase()).small().strong().color(ACCENT2));
+    ui.label(RichText::new(title.to_uppercase()).small().strong().color(accent2()));
     ui.add_space(2.0);
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -449,18 +654,34 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool 
     let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || selected, 0.12);
     let p = ui.painter();
     if hover > 0.0 {
-        let fill = if selected { ACCENT.gamma_multiply(0.22) } else { CARD_HI.gamma_multiply(hover) };
+        let fill = if selected { accent().gamma_multiply(0.22) } else { CARD_HI.gamma_multiply(hover) };
         p.rect_filled(rect, CornerRadius::same(10), fill);
     }
     if selected {
         let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 10.0), egui::vec2(3.0, 20.0));
-        p.rect_filled(bar, CornerRadius::same(2), ACCENT);
+        p.rect_filled(bar, CornerRadius::same(2), accent());
     }
     let col = if selected { TEXT } else { theme::mix(MUTED, TEXT, hover) };
     icons::paint(p, egui::Rect::from_center_size(rect.left_center() + egui::vec2(24.0, 0.0), Vec2::splat(20.0)), icon, col);
     p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
     ui.add_space(2.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn icon_button(ui: &mut egui::Ui, icon: Icon, primary: bool) -> egui::Response {
+    let b = ui.add(egui::Button::new("").min_size(egui::vec2(34.0, 30.0)).fill(if primary { accent() } else { CARD_HI }));
+    icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(16.0)), icon, Color32::WHITE);
+    b.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// "just now", "4 min ago", "2 h ago".
+fn ago(t: std::time::Instant) -> String {
+    let s = t.elapsed().as_secs();
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        _ => format!("{} h ago", s / 3600),
+    }
 }
 
 fn status_line(ui: &mut egui::Ui, dot: Color32, text: &str) {
@@ -490,7 +711,7 @@ fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
         let glow = 0.5 + 0.5 * (t * 3.0).sin();
         p.circle_stroke(c, size / 2.0 + 2.0, Stroke::new(2.0, OK.gamma_multiply(0.4 + 0.5 * glow)));
     }
-    p.circle_filled(c, size / 2.0, theme::mix(ACCENT, ACCENT2, 0.3));
+    p.circle_filled(c, size / 2.0, theme::mix(accent(), accent2(), 0.3));
     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
     p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), Color32::WHITE);
 }
@@ -510,7 +731,7 @@ fn meter(ui: &mut egui::Ui, level: f32) {
         let wave = 0.55 + 0.45 * ((k as f32 * 0.55 + t * 6.0).sin() * (k as f32 * 0.21 - t * 3.7).cos()).abs();
         let h = (4.0 + (rect.height() - 14.0) * lvl * wave).max(4.0);
         let bar = egui::Rect::from_center_size(egui::pos2(x + w / 2.0, rect.center().y), egui::vec2(w, h));
-        let col = theme::mix(ACCENT, ACCENT2, k as f32 / n as f32);
+        let col = theme::mix(accent(), accent2(), k as f32 / n as f32);
         p.rect_filled(bar, CornerRadius::same(2), if lvl > 0.01 { col } else { BORDER });
     }
 }
@@ -539,8 +760,22 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(13), theme::mix(CARD_HI, ACCENT, t));
+    p.rect_filled(rect, CornerRadius::same(13), theme::mix(CARD_HI, accent(), t));
     let x = egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t);
     p.circle_filled(egui::pos2(x, rect.center().y), 10.0, Color32::WHITE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn relative_times() {
+        let now = Instant::now();
+        assert_eq!(ago(now), "just now");
+        assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
+        assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
+    }
 }

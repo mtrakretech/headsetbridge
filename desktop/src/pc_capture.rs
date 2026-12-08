@@ -64,7 +64,7 @@ impl PcCapture {
                     }
                     frame.clear();
                     if let Ok(chunk) = consumer.read_chunk(frame_len) {
-                        frame.extend(chunk.into_iter());
+                        frame.extend(chunk);
                     }
                     if !gate.should_send(&frame) {
                         continue;

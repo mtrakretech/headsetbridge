@@ -9,8 +9,37 @@ pub const CARD_HI: Color32 = Color32::from_rgb(32, 37, 48);
 pub const BORDER: Color32 = Color32::from_rgb(40, 46, 58);
 pub const TEXT: Color32 = Color32::from_rgb(234, 236, 242);
 pub const MUTED: Color32 = Color32::from_rgb(140, 148, 166);
-pub const ACCENT: Color32 = Color32::from_rgb(124, 92, 255);
-pub const ACCENT2: Color32 = Color32::from_rgb(34, 211, 238);
+/// Accent palettes (name, main, second), the same six as the phone app.
+pub const ACCENTS: [(&str, Color32, Color32); 6] = [
+    ("Violet", Color32::from_rgb(124, 92, 255), Color32::from_rgb(34, 211, 238)),
+    ("Ocean", Color32::from_rgb(59, 130, 246), Color32::from_rgb(45, 212, 191)),
+    ("Emerald", Color32::from_rgb(16, 185, 129), Color32::from_rgb(163, 230, 53)),
+    ("Sunset", Color32::from_rgb(249, 115, 22), Color32::from_rgb(244, 63, 94)),
+    ("Rose", Color32::from_rgb(236, 72, 153), Color32::from_rgb(167, 139, 250)),
+    ("Gold", Color32::from_rgb(234, 179, 8), Color32::from_rgb(249, 115, 22)),
+];
+
+static ACCENT_INDEX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The palette at `i`, falling back to the first one for unknown indexes.
+pub fn palette(i: usize) -> (&'static str, Color32, Color32) {
+    ACCENTS.get(i).copied().unwrap_or(ACCENTS[0])
+}
+
+pub fn accent() -> Color32 {
+    palette(ACCENT_INDEX.load(std::sync::atomic::Ordering::Relaxed)).1
+}
+
+pub fn accent2() -> Color32 {
+    palette(ACCENT_INDEX.load(std::sync::atomic::Ordering::Relaxed)).2
+}
+
+/// Switches the accent and restyles; cheap no-op when unchanged.
+pub fn set_accent(ctx: &egui::Context, i: usize) {
+    if ACCENT_INDEX.swap(i, std::sync::atomic::Ordering::Relaxed) != i {
+        apply(ctx);
+    }
+}
 pub const OK: Color32 = Color32::from_rgb(52, 211, 153);
 pub const WARN: Color32 = Color32::from_rgb(245, 158, 11);
 pub const DANGER: Color32 = Color32::from_rgb(244, 63, 94);
@@ -41,9 +70,9 @@ pub fn apply(ctx: &egui::Context) {
         v.menu_corner_radius = CornerRadius::same(12);
         v.extreme_bg_color = Color32::from_rgb(10, 12, 16);
         v.faint_bg_color = CARD_HI;
-        v.selection.bg_fill = ACCENT;
+        v.selection.bg_fill = accent();
         v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.hyperlink_color = ACCENT2;
+        v.hyperlink_color = accent2();
         v.slider_trailing_fill = true;
         for (w, fill) in [
             (&mut v.widgets.noninteractive, CARD),
@@ -88,7 +117,7 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
             if d > 1.0 {
                 continue;
             }
-            let col = mix(ACCENT, ACCENT2, (x + y) as f32 / (2 * size) as f32);
+            let col = mix(ACCENTS[0].1, ACCENTS[0].2, (x + y) as f32 / (2 * size) as f32);
             let (mut r, mut g, mut b) = (col.r(), col.g(), col.b());
             // Headband: upper ring segment; ear cups: two rounded blocks.
             let ring = (d - 0.55).abs() < 0.07 && dy < 0.1 * c;
@@ -101,4 +130,15 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
         }
     }
     px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_accent_falls_back_to_violet() {
+        assert_eq!(palette(99).0, "Violet");
+        assert_eq!(palette(3).0, "Sunset");
+    }
 }
