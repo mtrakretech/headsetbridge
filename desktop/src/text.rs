@@ -3,15 +3,42 @@
 use eframe::egui;
 
 const ARABIC: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const LUCIDE: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
 
-/// The default fonts plus Noto Sans Arabic as a fallback, so Arabic-script text renders.
+/// Inter for text (with Medium and SemiBold weights), Lucide for icons, and
+/// Noto Sans Arabic as a fallback so Arabic-script text renders.
 pub fn font_definitions() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
     let mut f = egui::FontDefinitions::default();
-    f.font_data.insert("noto-arabic".into(), std::sync::Arc::new(egui::FontData::from_static(ARABIC)));
-    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        f.families.entry(fam).or_default().push("noto-arabic".into());
+    for (name, bytes) in [("inter", INTER), ("inter-medium", INTER_MEDIUM), ("inter-semibold", INTER_SEMIBOLD), ("lucide", LUCIDE), ("noto-arabic", ARABIC)] {
+        f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
+    // Inter replaces egui's thin default face; emoji and other fallbacks stay after it.
+    let rest: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default().into_iter().filter(|n| n != "Ubuntu-Light").collect();
+    for (fam, first) in [(FontFamily::Proportional, "inter"), (FontFamily::Name(MEDIUM.into()), "inter-medium"), (FontFamily::Name(SEMIBOLD.into()), "inter-semibold")] {
+        let mut list = vec![first.to_string(), "noto-arabic".to_string()];
+        list.extend(rest.iter().cloned());
+        f.families.insert(fam, list);
+    }
+    f.families.entry(FontFamily::Monospace).or_default().push("noto-arabic".into());
+    f.families.insert(FontFamily::Name(ICONS.into()), vec!["lucide".into()]);
     f
+}
+
+/// Font family names for the extra weights and the icon font.
+pub const MEDIUM: &str = "medium";
+pub const SEMIBOLD: &str = "semibold";
+pub const ICONS: &str = "icons";
+
+pub fn medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(MEDIUM.into()))
+}
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
 }
 
 /// Arabic-script letters (Arabic, Persian, Kurdish Sorani, Urdu) and Hebrew.

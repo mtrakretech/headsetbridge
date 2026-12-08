@@ -220,6 +220,7 @@ impl eframe::App for App {
         egui::Panel::left("nav")
             .exact_size(220.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(egui::Frame::new().fill(sidebar()).inner_margin(Margin::same(18)))
             .show(ui, |ui| self.sidebar(ui, &snap));
 
@@ -242,7 +243,7 @@ impl eframe::App for App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
                     icons::icon(ui, Icon::Phone, 44.0, accent2());
-                    ui.label(RichText::new("Pair new phone?").size(22.0).strong());
+                    ui.label(RichText::new("Pair new phone?").font(crate::text::semibold(22.0)));
                     ui.label(RichText::new(format!("{} wants to play its audio on this PC.", p.name)).color(muted()));
                     ui.add_space(10.0);
                     egui::Frame::new().fill(surface_hi()).corner_radius(14).inner_margin(Margin::symmetric(22, 12)).show(ui, |ui| {
@@ -351,7 +352,7 @@ impl App {
     fn home(&mut self, ui: &mut egui::Ui, snap: &Snapshot, settings: &Settings) {
         let online: Vec<_> = snap.phones.iter().filter(|(_, p)| p.online || p.streaming).collect();
         let streaming = online.iter().any(|(_, p)| p.streaming);
-        ui.label(RichText::new(if online.is_empty() { "Waiting for your phone" } else if streaming { "Now playing" } else { "Connected" }).size(26.0).strong());
+        ui.label(RichText::new(if online.is_empty() { "Waiting for your phone" } else if streaming { "Now playing" } else { "Connected" }).font(crate::text::semibold(26.0)));
         ui.label(
             RichText::new(if online.is_empty() {
                 "Open HeadsetBridge on your phone. Its sound, notifications and calls come here."
@@ -449,7 +450,7 @@ impl App {
 
     fn alerts_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Alerts").size(26.0).strong());
+            ui.label(RichText::new("Alerts").font(crate::text::semibold(26.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !snap.notes.is_empty() && ui.button("Clear all").clicked() {
                     self.send(HubCmd::ClearNotes);
@@ -603,7 +604,7 @@ impl App {
                 if r.changed() {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
-                ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).monospace().color(muted()));
+                ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).color(muted()));
             });
         });
     }
@@ -635,7 +636,7 @@ impl App {
     }
 
     fn phones_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.label(RichText::new("Phones").size(26.0).strong());
+        ui.label(RichText::new("Phones").font(crate::text::semibold(26.0)));
         ui.label(RichText::new("Phones you approved can connect without asking again.").color(muted()));
         ui.add_space(14.0);
         if snap.trusted.is_empty() {
@@ -684,7 +685,7 @@ impl App {
 
     fn appearance_page(&mut self, ui: &mut egui::Ui, mut s: Settings) {
         let before = s.look.clone();
-        ui.label(RichText::new("Appearance").size(26.0).strong());
+        ui.label(RichText::new("Appearance").font(crate::text::semibold(26.0)));
         ui.label(RichText::new("Pick a theme, then make it yours. Changes apply instantly.").color(muted()));
         ui.add_space(14.0);
         theme::card().show(ui, |ui| {
@@ -698,7 +699,7 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot, mut s: Settings) {
         let before = format!("{s:?}");
-        ui.label(RichText::new("Settings").size(26.0).strong());
+        ui.label(RichText::new("Settings").font(crate::text::semibold(26.0)));
         ui.add_space(12.0);
 
         section(ui, "Sound", |ui| {
@@ -850,7 +851,7 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool 
     }
     let col = if selected { text() } else { theme::mix(muted(), text(), hover) };
     icons::paint(p, egui::Rect::from_center_size(rect.left_center() + egui::vec2(24.0, 0.0), Vec2::splat(20.0)), icon, col);
-    p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
+    p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, crate::text::medium(14.5), col);
     ui.add_space(2.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -886,7 +887,7 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
 }
 
 fn chip_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).monospace()).fill(surface_hi()).stroke(Stroke::new(1.0, border())).corner_radius(99))
+    ui.add(egui::Button::new(RichText::new(text)).fill(surface_hi()).stroke(Stroke::new(1.0, border())).corner_radius(99))
 }
 
 fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
@@ -971,7 +972,7 @@ mod tests {
 /// Our own title bar: the window has no system frame, so it looks the same everywhere.
 fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
     use egui::{Align2, FontId, Sense, Vec2, ViewportCommand as V};
-    egui::Panel::top("title").exact_size(38.0).frame(egui::Frame::new().fill(sidebar())).show(ui, |ui| {
+    egui::Panel::top("title").exact_size(38.0).show_separator_line(false).frame(egui::Frame::new().fill(sidebar())).show(ui, |ui| {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         let bar = ui.interact(rect, egui::Id::unique("hb_title_drag"), Sense::click_and_drag());
@@ -983,9 +984,14 @@ fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
             ctx.send_viewport_cmd(V::Maximized(!maximized));
         }
         let p = ui.painter();
-        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", FontId::proportional(13.0), muted());
+        // The sidebar's colour runs up under the left of the bar and the page colour
+        // under the rest, so both columns reach the top of the window with no seam.
+        let split = rect.left() + 220.0;
+        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom())), 0.0, sidebar());
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.max), 0.0, theme::bg());
+        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", crate::text::medium(12.5), muted());
         if !pc_name.is_empty() {
-            p.text(rect.center(), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), muted().gamma_multiply(0.7));
+            p.text(egui::pos2((split + rect.right()) / 2.0, rect.center().y), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), muted().gamma_multiply(0.7));
         }
         // Buttons, right to left: close, maximize, minimize.
         let size = Vec2::new(46.0, rect.height());
@@ -998,22 +1004,12 @@ fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
                 ui.painter().rect_filled(r, 0.0, fill);
             }
             let col = if hover { text() } else { muted() };
-            let st = egui::Stroke::new(1.3, col);
-            let c = r.center();
-            let d = 5.0;
-            let pt = ui.painter();
-            match kind {
-                0 => {
-                    pt.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], st);
-                    pt.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], st);
-                }
-                1 => {
-                    pt.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(d * 2.0)), 1.5, st, egui::StrokeKind::Middle);
-                }
-                _ => {
-                    pt.line_segment([c + Vec2::new(-d, 0.0), c + Vec2::new(d, 0.0)], st);
-                }
-            }
+            let (glyph, sz) = match kind {
+                0 => (Icon::Close, 16.0),
+                1 => (Icon::Maximize, 13.0),
+                _ => (Icon::Minimize, 16.0),
+            };
+            icons::paint(ui.painter(), egui::Rect::from_center_size(r.center(), Vec2::splat(sz)), glyph, col);
             if resp.clicked() {
                 ctx.send_viewport_cmd(match kind {
                     0 => V::Close,
