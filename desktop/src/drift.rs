@@ -26,6 +26,7 @@ impl DriftCorrector {
     }
 
     /// Current output/input ratio.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn ratio(&self) -> f64 {
         self.ratio
     }

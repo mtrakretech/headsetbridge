@@ -6,7 +6,9 @@ publish = false
 
 [dependencies]
 directories = "6"
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
 hb-core = { path = "../core" }
+if-addrs = "0.16.0"
 pipewire = { version = "0.10", features = ["v0_3_49"] }
 rtrb = "0.4"
 rubato = "5.1"

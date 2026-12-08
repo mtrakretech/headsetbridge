@@ -56,6 +56,7 @@ pub enum HubCmd {
     Approve(Fingerprint, String),
     Reject(Fingerprint),
     SetVolume(Fingerprint, f32),
+    SetLatencyMode(LatencyMode),
 }
 
 struct PipelineHandle {
@@ -167,6 +168,10 @@ async fn run(
                             view.volume = v;
                         }
                         settings.volume_per_phone.insert(fp.to_hex(), v);
+                        let _ = settings.save(&settings_path);
+                    }
+                    HubCmd::SetLatencyMode(m) => {
+                        settings.latency_mode = m;
                         let _ = settings.save(&settings_path);
                     }
                 }

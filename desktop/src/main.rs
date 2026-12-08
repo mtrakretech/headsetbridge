@@ -1,10 +1,11 @@
 //! HeadsetBridge desktop: receives phone audio and plays it through PipeWire.
+mod app;
 mod drift;
 mod player;
 mod receiver;
 mod settings;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -20,7 +21,34 @@ fn main() {
             eprintln!("HeadsetBridge listening on UDP {}", hub.state.lock().unwrap().port);
             let _ = tokio::signal::ctrl_c().await;
         });
-    } else {
-        eprintln!("GUI arrives in Task 9; run with --headless for now");
+        return;
+    }
+
+    let _guard = rt.enter();
+    let ctx_cell: Arc<OnceLock<eframe::egui::Context>> = Arc::new(OnceLock::new());
+    let repaint_ctx = ctx_cell.clone();
+    let hub = receiver::Hub::start(
+        settings.clone(),
+        auto_approve,
+        Arc::new(move || {
+            if let Some(c) = repaint_ctx.get() {
+                c.request_repaint();
+            }
+        }),
+    );
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([440.0, 560.0]).with_title("HeadsetBridge").with_app_id("app.headsetbridge"),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "HeadsetBridge",
+        options,
+        Box::new(move |cc| {
+            let _ = ctx_cell.set(cc.egui_ctx.clone());
+            Ok(Box::new(app::App::new(hub, settings)))
+        }),
+    );
+    if let Err(e) = result {
+        eprintln!("window: {e}");
     }
 }
