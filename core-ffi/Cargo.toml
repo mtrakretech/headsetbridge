@@ -1,0 +1,23 @@
+[package]
+name = "hb-core-ffi"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+name = "hb_core_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+hb-core = { path = "../core" }
+jni-sys = "0.4.1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+uniffi = { version = "0.33", features = ["cli"] }
+
+[dev-dependencies]
+tempfile = "3"

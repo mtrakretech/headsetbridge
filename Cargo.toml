@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["core", "desktop", "spike/spike-rx"]
+members = ["core", "core-ffi", "desktop", "spike/spike-rx"]
 
 [workspace.package]
 edition = "2024"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

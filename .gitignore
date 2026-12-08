@@ -6,3 +6,5 @@ local.properties
 build/
 spike/android/.gradle/
 spike/android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/
