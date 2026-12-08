@@ -1,62 +1,76 @@
 package app.headsetbridge
 
 import android.Manifest
-import android.media.projection.MediaProjectionManager
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.lifecycleScope
 import app.headsetbridge.capture.CaptureService
+import app.headsetbridge.core.CoreBridge
+import app.headsetbridge.ui.HbTheme
 import app.headsetbridge.ui.HomeScreen
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.hb_core_ffi.ConnState
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_START_STREAMING = "start_streaming"
+    }
+
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) CaptureService.start(this, data)
     }
-
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        permissionLauncher.launch(wanted.toTypedArray())
+        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isNotEmpty()) permissionLauncher.launch(wanted.toTypedArray())
         setContent {
-            val ctx = LocalContext.current
-            val dark = isSystemInDarkTheme()
-            val scheme = when {
-                Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-                dark -> darkColorScheme()
-                else -> lightColorScheme()
+            HbTheme {
+                HomeScreen(onStartStreaming = ::startStreaming, onStopStreaming = { CaptureService.stop(this) })
             }
-            MaterialTheme(colorScheme = scheme) {
-                HomeScreen(
-                    onStartStreaming = {
-                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            projectionLauncher.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-                        } else {
-                            Toast.makeText(this, "Allow audio recording so the app can capture what your phone plays", Toast.LENGTH_LONG).show()
-                            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                        }
-                    },
-                    onStopStreaming = { CaptureService.stop(this) },
-                )
-            }
+        }
+        handleStartExtra(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleStartExtra(intent)
+    }
+
+    /** From the Quick Settings tile: start as soon as the PC link is up. */
+    private fun handleStartExtra(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_START_STREAMING, false) != true) return
+        intent.removeExtra(EXTRA_START_STREAMING)
+        if (CoreBridge.streaming.value) return
+        lifecycleScope.launch {
+            val up = withTimeoutOrNull(8000) { CoreBridge.state.first { it is ConnState.Connected } }
+            if (up != null) startStreaming() else Toast.makeText(this@MainActivity, "Can't reach your PC yet", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startStreaming() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            projectionLauncher.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+        } else {
+            Toast.makeText(this, "Allow audio recording so the app can capture what your phone plays", Toast.LENGTH_LONG).show()
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
     }
 }

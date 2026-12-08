@@ -1,128 +1,417 @@
 package app.headsetbridge.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.headsetbridge.R
 import app.headsetbridge.core.CoreBridge
+import app.headsetbridge.core.FoundPc
 import app.headsetbridge.core.PairedPcStore
+import kotlinx.coroutines.delay
 import uniffi.hb_core_ffi.ConnState
 import uniffi.hb_core_ffi.LatencyMode
 
-/** Phase-1 screen: functional, Material 3. The full expressive design comes in Phase 4. */
 @Composable
 fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
     val state by CoreBridge.state.collectAsStateWithLifecycle()
     val streaming by CoreBridge.streaming.collectAsStateWithLifecycle()
-    val saved = remember { CoreBridge.savedPc() }
-    var host by remember { mutableStateOf(saved?.host.orEmpty()) }
-    var port by remember { mutableStateOf((saved?.port ?: PairedPcStore.DEFAULT_PORT).toString()) }
-    var mode by remember { mutableStateOf(CoreBridge.mode) }
-    val click = remember { LatencyClick() }
-    DisposableEffect(Unit) { onDispose { click.release() } }
+    val pcPlaying by CoreBridge.pcPlaying.collectAsStateWithLifecycle()
+    val pcName by CoreBridge.pcName.collectAsStateWithLifecycle()
+    val saved by CoreBridge.savedPc.collectAsStateWithLifecycle()
+    val found by CoreBridge.discovery.found.collectAsStateWithLifecycle()
+    val s = CoreBridge.settings
+    val privacy by s.privacyMode.collectAsStateWithLifecycle()
+    val pauseOnPc by s.pauseWhenPcPlays.collectAsStateWithLifecycle()
+    val autoConnect by s.autoConnect.collectAsStateWithLifecycle()
+    val volume by s.remoteVolume.collectAsStateWithLifecycle()
+    val muted by s.remoteMuted.collectAsStateWithLifecycle()
+    val mode by s.latencyMode.collectAsStateWithLifecycle()
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    var level by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(streaming) {
+        while (streaming) {
+            val l = CoreBridge.sender.level()
+            level = if (l > level) l else level * 0.8f + l * 0.2f
+            delay(40)
+        }
+        level = 0f
+    }
+    val connected = state is ConnState.Connected
+    val displayName = pcName ?: saved?.host ?: "your PC"
+
+    Surface(Modifier.fillMaxSize(), color = Hb.Bg) {
         Column(
-            Modifier.safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
+            Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("HeadsetBridge", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Text("Hear your phone in your PC's headset.", style = MaterialTheme.typography.bodyMedium)
+            Header()
 
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(statusText(state), style = MaterialTheme.typography.titleMedium)
-                    if (state is ConnState.AwaitingApproval) {
-                        Text("Approve on your PC if it shows this code:")
-                        Text((state as ConnState.AwaitingApproval).code, fontSize = 36.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+            HeroCard(
+                state = state,
+                streaming = streaming,
+                level = level,
+                pcName = displayName,
+                privacy = privacy,
+                pcPlaying = pcPlaying && pauseOnPc,
+                muted = muted,
+                onToggle = { if (streaming) onStopStreaming() else onStartStreaming() },
+            )
 
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("PC", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(host, { host = it.trim() }, label = { Text("PC address (shown in the PC app)") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { CoreBridge.connect(host, port.toIntOrNull() ?: PairedPcStore.DEFAULT_PORT) }, enabled = host.isNotBlank()) {
-                            Text("Connect")
+            AnimatedVisibility(connected, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Section("On $displayName") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { CoreBridge.setRemoteMuted(!muted) },
+                            modifier = Modifier.clip(CircleShape).background(if (muted) Hb.Warn.copy(alpha = 0.2f) else Hb.SurfaceHi),
+                        ) {
+                            Icon(painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up), if (muted) "Unmute on PC" else "Mute on PC", tint = if (muted) Hb.Warn else Hb.Text)
                         }
-                        TextButton(onClick = { CoreBridge.forgetPc(); host = "" }) { Text("Forget PC") }
+                        Spacer(Modifier.width(12.dp))
+                        Slider(
+                            value = volume,
+                            onValueChange = { CoreBridge.setRemoteVolume(it) },
+                            valueRange = 0f..1.5f,
+                            enabled = !muted,
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Hb.Violet, inactiveTrackColor = Hb.Outline),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text("${(volume * 100).toInt()}%", fontFamily = FontFamily.Monospace, color = Hb.Muted, modifier = Modifier.width(48.dp))
                     }
+                    Text(if (muted) "Muted on the PC" else "Volume of this phone on the PC", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
                 }
             }
 
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Latency", style = MaterialTheme.typography.titleMedium)
-                    val modes = listOf(LatencyMode.LOW to "Low", LatencyMode.BALANCED to "Balanced", LatencyMode.STABLE to "Stable")
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        modes.forEachIndexed { i, (m, label) ->
-                            SegmentedButton(
-                                selected = mode == m,
-                                onClick = { mode = m; CoreBridge.mode = m },
-                                enabled = !streaming,
-                                shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                            ) { Text(label) }
-                        }
-                    }
-                }
+            Section("Privacy & smart pause") {
+                ToggleRow("Silent phone", "Your phone's speaker stays quiet while streaming. Sound plays only on the PC.", privacy) { s.setPrivacyMode(it) }
+                ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music or video pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
+                ToggleRow("Reconnect automatically", "Finds your paired PC again, even after its address changes.", autoConnect) { s.setAutoConnect(it) }
             }
 
-            if (streaming) {
-                Button(onClick = onStopStreaming, modifier = Modifier.fillMaxWidth()) { Text("Stop streaming") }
-            } else {
-                Button(onClick = onStartStreaming, modifier = Modifier.fillMaxWidth(), enabled = state is ConnState.Connected) {
-                    Text("Start streaming")
+            PcsSection(found = found, saved = saved, state = state, pcName = displayName)
+
+            Section("Latency") {
+                val modes = listOf(LatencyMode.LOW to "Low", LatencyMode.BALANCED to "Balanced", LatencyMode.STABLE to "Stable")
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    modes.forEachIndexed { i, (m, label) ->
+                        SegmentedButton(
+                            selected = mode == m,
+                            onClick = { s.setLatencyMode(m) },
+                            enabled = !streaming,
+                            shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                            colors = SegmentedButtonDefaults.colors(activeContainerColor = Hb.Violet, activeContentColor = Color.White, inactiveContainerColor = Hb.SurfaceHi),
+                        ) { Text(label) }
+                    }
                 }
+                Text(
+                    when (mode) {
+                        LatencyMode.LOW -> "Fastest. Best on strong Wi-Fi or USB."
+                        LatencyMode.BALANCED -> "Smooth on most home Wi-Fi."
+                        LatencyMode.STABLE -> "Extra buffer for weak or busy networks."
+                    } + if (streaming) " Stop streaming to change." else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Hb.Muted,
+                )
             }
-            FilledTonalButton(onClick = { click.fire() }, enabled = streaming, modifier = Modifier.fillMaxWidth()) {
-                Text("Latency test (click)")
-            }
-            Text("Play anything on your phone: it comes out of your PC's headset. Calls and notification sounds stay on the phone.",
-                style = MaterialTheme.typography.bodySmall)
+
+            Advanced(streaming)
+
+            Text(
+                "Calls and notification sounds stay on the phone (Android doesn't allow capturing them).",
+                style = MaterialTheme.typography.bodySmall,
+                color = Hb.Muted,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            )
         }
     }
 }
 
-private fun statusText(s: ConnState): String = when (s) {
-    is ConnState.Idle -> "Not connected"
-    is ConnState.Connecting -> "Connecting…"
-    is ConnState.AwaitingApproval -> "Waiting for approval on your PC"
-    is ConnState.Connected -> "Connected · ${"%.0f".format(s.rttMs)} ms round trip"
-    is ConnState.Disconnected -> "Connection lost, retrying…"
-    is ConnState.Rejected -> "Your PC rejected this phone"
+@Composable
+private fun Header() {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Hb.Violet, Hb.Cyan))),
+            contentAlignment = Alignment.Center,
+        ) { Icon(painterResource(R.drawable.ic_headphones), null, tint = Color.White, modifier = Modifier.size(24.dp)) }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("HeadsetBridge", style = MaterialTheme.typography.titleLarge)
+            Text(CoreBridge.deviceName, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+        }
+    }
+}
+
+@Composable
+private fun HeroCard(
+    state: ConnState,
+    streaming: Boolean,
+    level: Float,
+    pcName: String,
+    privacy: Boolean,
+    pcPlaying: Boolean,
+    muted: Boolean,
+    onToggle: () -> Unit,
+) {
+    val connected = state is ConnState.Connected
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF1D1838), Hb.Surface)))
+            .border(1.dp, Hb.Outline, RoundedCornerShape(32.dp))
+            .padding(24.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            BigButton(streaming = streaming, enabled = connected || streaming, level = level, onClick = onToggle)
+            val (title, sub) = when {
+                streaming && connected && muted -> "Muted on $pcName" to "Unmute below to hear it again."
+                streaming && connected -> "Playing on $pcName" to "Play anything: it comes out of the PC's headset."
+                streaming -> "Reconnecting…" to "Capture keeps running; sound resumes when the PC is back."
+                state is ConnState.AwaitingApproval -> "Approve on $pcName" to "Check that the PC shows this code:"
+                state is ConnState.Connected -> "Ready" to "Tap to send this phone's sound to $pcName."
+                state is ConnState.Connecting -> "Connecting to $pcName…" to "Make sure HeadsetBridge is open on the PC."
+                state is ConnState.Disconnected -> "Looking for $pcName…" to "Retrying. Same Wi-Fi? Is the PC app running?"
+                state is ConnState.Rejected -> "The PC said no" to "Pick the PC again below to retry pairing."
+                else -> "Choose your PC" to "Pick it from the list below — it appears when HeadsetBridge runs on it."
+            }
+            Text(title, style = MaterialTheme.typography.headlineMedium, color = Hb.Text)
+            Text(sub, style = MaterialTheme.typography.bodyMedium, color = Hb.Muted)
+            if (state is ConnState.AwaitingApproval) {
+                Text(
+                    state.code.chunked(3).joinToString(" "),
+                    fontSize = 44.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Hb.Text,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Hb.SurfaceHi).padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state is ConnState.Connected) Chip("● ${"%.0f".format(state.rttMs)} ms", Hb.Ok)
+                if (streaming && privacy) Chip("Phone silent", Hb.Cyan)
+                if (pcPlaying) Chip("PC playing · phone paused", Hb.Warn)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BigButton(streaming: Boolean, enabled: Boolean, level: Float, onClick: () -> Unit) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val phase by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    val lvl by animateFloatAsState(level.coerceIn(0f, 1f), tween(90), label = "lvl")
+    val press by animateFloatAsState(if (streaming) 1f + lvl * 0.08f else 1f, tween(120, easing = FastOutSlowInEasing), label = "scale")
+    val fill by animateColorAsState(if (enabled) Hb.Violet else Hb.SurfaceHi, label = "fill")
+    Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r0 = size.minDimension / 2f * 0.62f
+            if (streaming) {
+                for (k in 0 until 3) {
+                    val p = (phase + k / 3f) % 1f
+                    drawCircle(Hb.Cyan.copy(alpha = (1f - p) * (0.25f + lvl * 0.5f)), radius = r0 + p * size.minDimension * 0.2f, style = Stroke(width = 3.dp.toPx()))
+                }
+            } else if (enabled) {
+                drawCircle(Hb.Violet.copy(alpha = 0.25f), radius = r0 + 14.dp.toPx(), style = Stroke(width = 2.dp.toPx()))
+            }
+        }
+        Box(
+            Modifier.size(128.dp).scale(press).clip(CircleShape)
+                .background(if (enabled) Brush.linearGradient(listOf(fill, Hb.Cyan)) else Brush.linearGradient(listOf(fill, fill)))
+                .clickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(40.dp)) {
+                if (streaming) {
+                    drawRoundRect(Color.White, topLeft = Offset(size.width * 0.15f, size.height * 0.15f), size = Size(size.width * 0.7f, size.height * 0.7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f))
+                } else {
+                    val p = Path().apply {
+                        moveTo(size.width * 0.28f, size.height * 0.12f)
+                        lineTo(size.width * 0.9f, size.height * 0.5f)
+                        lineTo(size.width * 0.28f, size.height * 0.88f)
+                        close()
+                    }
+                    drawPath(p, if (enabled) Color.White else Hb.Muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.PairedPc?, state: ConnState, pcName: String) {
+    var manual by remember { mutableStateOf(false) }
+    var host by remember(saved) { mutableStateOf(saved?.host.orEmpty()) }
+    var port by remember(saved) { mutableStateOf((saved?.port ?: PairedPcStore.DEFAULT_PORT).toString()) }
+    DisposableEffect(Unit) {
+        CoreBridge.discovery.acquire()
+        onDispose { CoreBridge.discovery.release() }
+    }
+    Section("PCs nearby") {
+        if (found.isEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Hb.Cyan)
+                Spacer(Modifier.width(12.dp))
+                Text("Searching your network…", color = Hb.Muted)
+            }
+        }
+        found.forEach { pc ->
+            val paired = saved?.fingerprintHex == pc.fp
+            val current = paired && state is ConnState.Connected
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(if (current) Hb.Violet.copy(alpha = 0.16f) else Hb.SurfaceHi)
+                    .clickable { CoreBridge.connect(pc) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_computer), null, tint = if (current) Hb.Violet else Hb.Text)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(pc.name, style = MaterialTheme.typography.titleMedium)
+                    Text("${pc.host}:${pc.port}", style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace)
+                }
+                when {
+                    current -> Chip("Connected", Hb.Ok)
+                    paired -> Chip("Paired", Hb.Cyan)
+                    else -> Chip("Tap to pair", Hb.Muted)
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { manual = !manual }) { Text(if (manual) "Hide manual address" else "Enter address manually") }
+            Spacer(Modifier.weight(1f))
+            if (saved != null) TextButton(onClick = { CoreBridge.forgetPc() }) { Text("Forget $pcName", color = Hb.Danger) }
+        }
+        AnimatedVisibility(manual) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(host, { host = it.trim() }, label = { Text("PC address") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, label = { Text("Port") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                Button(onClick = { CoreBridge.connect(host, port.toIntOrNull() ?: PairedPcStore.DEFAULT_PORT) }, enabled = host.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text("Connect")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Advanced(streaming: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val click = remember { LatencyClick() }
+    DisposableEffect(Unit) { onDispose { click.release() } }
+    Section("Advanced") {
+        TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "Show latency test") }
+        AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Plays a short click; the PC shows how long it took to reach the headset.", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+                FilledTonalButton(onClick = { click.fire() }, enabled = streaming, modifier = Modifier.fillMaxWidth()) { Text("Play test click") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = Hb.Cyan, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Hb.Surface).border(1.dp, Hb.Outline, RoundedCornerShape(24.dp)).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, help: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(help, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked, onChange, colors = SwitchDefaults.colors(checkedTrackColor = Hb.Violet, checkedThumbColor = Color.White, uncheckedTrackColor = Hb.SurfaceHi))
+    }
+}
+
+@Composable
+private fun Chip(text: String, color: Color) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = color,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.15f)).padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }

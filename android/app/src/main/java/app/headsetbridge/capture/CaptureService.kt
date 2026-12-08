@@ -24,6 +24,15 @@ import android.util.Log
 import android.os.PowerManager
 import android.os.Process
 import app.headsetbridge.MainActivity
+import app.headsetbridge.R
+import app.headsetbridge.core.PrivacyGuard
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import uniffi.hb_core_ffi.ConnState
 import app.headsetbridge.core.CoreBridge
 import app.headsetbridge.core.NativeAudio
 import java.nio.ByteBuffer
@@ -39,6 +48,7 @@ class CaptureService : Service() {
         private const val CHANNEL = "streaming"
         private const val NOTIF_ID = 1
         private const val ACTION_STOP = "app.headsetbridge.STOP"
+        private const val ACTION_TOGGLE_MUTE = "app.headsetbridge.TOGGLE_MUTE"
         private const val EXTRA_RESULT = "projection"
         private const val SAMPLE_RATE = 48000
         private const val TAG = "HbCapture"
@@ -53,6 +63,9 @@ class CaptureService : Service() {
     }
 
     @Volatile private var running = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var watchJob: Job? = null
+    private val privacy by lazy { PrivacyGuard(this) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var worker: Thread? = null
     private var projection: MediaProjection? = null
@@ -64,6 +77,10 @@ class CaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TOGGLE_MUTE) {
+            CoreBridge.setRemoteMuted(!CoreBridge.settings.remoteMuted.value)
             return START_NOT_STICKY
         }
         startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -83,8 +100,18 @@ class CaptureService : Service() {
         }, null)
         projection = mp
         acquireLocks()
+        CoreBridge.discovery.acquire()
+        if (CoreBridge.settings.privacyMode.value) privacy.engage()
         CoreBridge.startStream()
         running = true
+        watchJob = scope.launch {
+            combine(CoreBridge.state, CoreBridge.settings.remoteMuted, CoreBridge.pcName, CoreBridge.settings.privacyMode) { _, _, _, privacyOn -> privacyOn }
+                .collect { privacyOn ->
+                    // Privacy can be switched while streaming.
+                    if (privacyOn && !privacy.engaged) privacy.engage() else if (!privacyOn && privacy.engaged) privacy.release()
+                    getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification())
+                }
+        }
         worker = Thread({ captureLoop(mp) }, "hb-capture").also { it.start() }
         return START_NOT_STICKY
     }
@@ -169,18 +196,36 @@ class CaptureService : Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Streaming to PC", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        val mute = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction(ACTION_TOGGLE_MUTE), PendingIntent.FLAG_IMMUTABLE)
+        val muted = CoreBridge.settings.remoteMuted.value
+        val pc = CoreBridge.pcName.value ?: "your PC"
+        val title = when (CoreBridge.state.value) {
+            is ConnState.Connected -> if (muted) "Muted on $pc" else "Playing on $pc"
+            is ConnState.AwaitingApproval -> "Approve this phone on $pc"
+            else -> "Reconnecting to $pc…"
+        }
+        val text = if (CoreBridge.settings.privacyMode.value) "Phone speaker silent · sound goes to the PC" else "Sound plays on the phone and the PC"
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Phone audio → PC headset")
-            .setContentText("Streaming to your PC")
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_headphones)
+            .setColor(0xFF7C5CFF.toInt())
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .addAction(Notification.Action.Builder(null, if (muted) "Unmute" else "Mute", mute).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
     }
 
     override fun onDestroy() {
         running = false
+        watchJob?.cancel()
+        if (projection != null) {
+            privacy.release()
+            CoreBridge.discovery.release()
+        }
         worker?.join(500)
         CoreBridge.stopStream()
         projection?.stop()

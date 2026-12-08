@@ -20,6 +20,11 @@ class PairedPcStore(context: Context) {
         prefs.edit().putString("host", pc.host).putInt("port", pc.port).putString("fp", fp).commit()
     }
 
+    /** Same PC (recognised by its fingerprint) at a new address: keep the pin. */
+    fun updateAddress(host: String, port: Int) {
+        prefs.edit().putString("host", host).putInt("port", port).commit()
+    }
+
     fun clear() {
         prefs.edit().clear().commit()
     }

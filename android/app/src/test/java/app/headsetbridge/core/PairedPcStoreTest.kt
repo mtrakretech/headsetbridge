@@ -36,4 +36,14 @@ class PairedPcStoreTest {
         s.save(PairedPc("10.0.0.2", 47820, null))
         assertNull(PairedPcStore(ctx).load()!!.fingerprintHex)
     }
+
+    @Test
+    fun updateHostKeepsFingerprint() {
+        val store = PairedPcStore(ctx)
+        store.save(PairedPc("192.168.1.4", 47820, null))
+        store.setFingerprint("ab12")
+        // Same PC (found by fingerprint) moved to a new address: keep the pin.
+        store.updateAddress("192.168.1.9", 47820)
+        assertEquals(PairedPc("192.168.1.9", 47820, "ab12"), store.load())
+    }
 }
