@@ -128,6 +128,8 @@ pub enum HubCmd {
     PcToPhone(Fingerprint, bool),
     StopRinging,
     ClearNotes,
+    /// Panic button: stop PC sound to phones, stop ringing, mute every phone, unmute the PC.
+    StopAll,
 }
 
 struct PipelineHandle {
@@ -168,6 +170,7 @@ async fn run(
     let dir = crate::settings::config_dir();
     crate::pc_capture::recover_stale_mute(&dir);
     let alerts = Alerts::start();
+    alerts.send(Alert::Loudness(settings.alert_volume));
     let id = match DeviceIdentity::load_or_create(&dir, &pc_name()) {
         Ok(id) => id,
         Err(e) => return fail(&state, &repaint, format!("identity: {e}")),
@@ -226,7 +229,7 @@ async fn run(
                             old.stop.store(true, Ordering::Relaxed);
                         }
                         let hex = fp.to_hex();
-                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
                         let muted = settings.muted_phones.contains(&hex);
                         let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, effective(volume, muted), state.clone(), repaint.clone());
                         handle.conn = conn;
@@ -272,7 +275,7 @@ async fn run(
                     ReceiverEvent::PhoneOnline { fp, conn, name } => {
                         online.insert(fp, conn);
                         let hex = fp.to_hex();
-                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+                        let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
                         let muted = settings.muted_phones.contains(&hex);
                         {
                             let mut st = state.lock().unwrap();
@@ -423,6 +426,7 @@ async fn run(
                         state.lock().unwrap().settings = settings.clone();
                         apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
                         share.apply_mute(&settings, &dir);
+                        alerts.send(Alert::Loudness(settings.alert_volume));
                         if pause_phone_changed {
                             server.broadcast(ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
                         }
@@ -455,6 +459,22 @@ async fn run(
                         state.lock().unwrap().ringing = None;
                     }
                     HubCmd::ClearNotes => state.lock().unwrap().notes.clear(),
+                    HubCmd::StopAll => {
+                        for fp in share.targets.clone() {
+                            share.set(fp, false, &server, &dg_tx, &settings, &dir);
+                            if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                                v.receiving_pc = false;
+                            }
+                        }
+                        crate::pc_capture::recover_stale_mute(&dir);
+                        alerts.send(Alert::StopAll);
+                        state.lock().unwrap().ringing = None;
+                        let fps: Vec<_> = state.lock().unwrap().phones.keys().copied().collect();
+                        for fp in fps {
+                            set_volume(fp, None, Some(true), &mut settings, &pipelines, &state);
+                        }
+                        let _ = settings.save(&settings_path);
+                    }
                 }
                 repaint();
             }
@@ -485,7 +505,7 @@ fn set_volume(
             settings.muted_phones.push(hex.clone());
         }
     }
-    let v = *settings.volume_per_phone.get(&hex).unwrap_or(&1.0);
+    let v = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
     let m = settings.muted_phones.contains(&hex);
     let mut st = state.lock().unwrap();
     // A phone listening to the PC is silent here: its audio would loop back through the capture.

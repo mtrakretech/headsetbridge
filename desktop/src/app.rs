@@ -101,6 +101,9 @@ impl eframe::App for App {
             }
         };
 
+        title_bar(ui, &snap.pc_name);
+        resize_edges(&ctx);
+
         egui::Panel::left("nav")
             .exact_size(220.0)
             .resizable(false)
@@ -200,6 +203,19 @@ impl App {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(2.0);
+            let busy = snap.ringing.is_some() || snap.phones.iter().any(|(_, p)| (p.streaming && !p.muted) || p.receiving_pc);
+            let stop = egui::Button::new(RichText::new("Stop everything").color(if busy { Color32::WHITE } else { MUTED }))
+                .fill(if busy { DANGER } else { theme::CARD })
+                .corner_radius(10.0)
+                .min_size(Vec2::new(ui.available_width(), 34.0));
+            if ui
+                .add(stop)
+                .on_hover_text("Stops PC sound to phones, stops ringing, mutes every phone here and unmutes this PC. Unmute a phone on its card.")
+                .clicked()
+            {
+                let _ = self.hub.cmds.send(crate::receiver::HubCmd::StopAll);
+            }
+            ui.add_space(10.0);
             let (dot, text) = match (&snap.error, snap.port) {
                 (Some(_), _) => (DANGER, "Not running".to_string()),
                 (None, 0) => (WARN, "Starting…".to_string()),
@@ -576,6 +592,7 @@ impl App {
             toggle_row(ui, &mut s.notify_desktop, "Show phone notifications on this PC", "Messages and calls appear as desktop notifications.");
             toggle_row(ui, &mut s.notify_sound, "Chime in the headset", "A soft two-note chime for each new notification.");
             toggle_row(ui, &mut s.ring_on_calls, "Ring in the headset for calls", "Rings until you answer or decline on the phone (at most 45 s).");
+            percent_slider(ui, &mut s.alert_volume, 0.0..=1.0, "Alert loudness", "How loud the chime and the call ring are in the headset.");
         });
 
         section(ui, "PC sound to phones", |ui| {
@@ -585,6 +602,10 @@ impl App {
                 "Silence this PC while a phone plays its sound",
                 "The PC's speakers or headset go quiet; restored when sharing stops or the app quits.",
             );
+        });
+
+        section(ui, "New phones", |ui| {
+            percent_slider(ui, &mut s.default_volume, 0.0..=1.5, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
         });
 
         section(ui, "Look", |ui| {
@@ -778,4 +799,105 @@ mod tests {
         assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
         assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
     }
+}
+
+/// Our own title bar: the window has no system frame, so it looks the same everywhere.
+fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
+    use egui::{Align2, FontId, Sense, Vec2, ViewportCommand as V};
+    egui::Panel::top("title").exact_size(38.0).frame(egui::Frame::new().fill(SIDEBAR)).show(ui, |ui| {
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        let bar = ui.interact(rect, egui::Id::unique("hb_title_drag"), Sense::click_and_drag());
+        if bar.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(V::StartDrag);
+        }
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if bar.double_clicked() {
+            ctx.send_viewport_cmd(V::Maximized(!maximized));
+        }
+        let p = ui.painter();
+        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", FontId::proportional(13.0), theme::MUTED);
+        if !pc_name.is_empty() {
+            p.text(rect.center(), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), theme::MUTED.gamma_multiply(0.7));
+        }
+        // Buttons, right to left: close, maximize, minimize.
+        let size = Vec2::new(46.0, rect.height());
+        for (i, kind) in [0u8, 1, 2].into_iter().enumerate() {
+            let r = egui::Rect::from_min_size(egui::pos2(rect.right() - size.x * (i as f32 + 1.0), rect.top()), size);
+            let resp = ui.interact(r, egui::Id::unique(("hb_title_btn", kind)), Sense::click());
+            let hover = resp.hovered();
+            if hover {
+                let fill = if kind == 0 { theme::DANGER } else { theme::CARD_HI };
+                ui.painter().rect_filled(r, 0.0, fill);
+            }
+            let col = if hover { theme::TEXT } else { theme::MUTED };
+            let st = egui::Stroke::new(1.3, col);
+            let c = r.center();
+            let d = 5.0;
+            let pt = ui.painter();
+            match kind {
+                0 => {
+                    pt.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], st);
+                    pt.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], st);
+                }
+                1 => {
+                    pt.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(d * 2.0)), 1.5, st, egui::StrokeKind::Middle);
+                }
+                _ => {
+                    pt.line_segment([c + Vec2::new(-d, 0.0), c + Vec2::new(d, 0.0)], st);
+                }
+            }
+            if resp.clicked() {
+                ctx.send_viewport_cmd(match kind {
+                    0 => V::Close,
+                    1 => V::Maximized(!maximized),
+                    _ => V::Minimized(true),
+                });
+            }
+        }
+    });
+}
+
+/// Without a system frame, the window edges resize it.
+fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let screen = ctx.content_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let m = 6.0;
+    let (l, r, t, b) = (pos.x < screen.left() + m, pos.x > screen.right() - m, pos.y < screen.top() + m, pos.y > screen.bottom() - m);
+    let dir = match (l, r, t, b) {
+        (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
+        (_, true, true, _) => Some((D::NorthEast, C::ResizeNorthEast)),
+        (true, _, _, true) => Some((D::SouthWest, C::ResizeSouthWest)),
+        (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
+        (true, ..) => Some((D::West, C::ResizeWest)),
+        (_, true, ..) => Some((D::East, C::ResizeEast)),
+        (_, _, true, _) => Some((D::North, C::ResizeNorth)),
+        (.., true) => Some((D::South, C::ResizeSouth)),
+        _ => None,
+    };
+    if let Some((d, c)) = dir {
+        ctx.set_cursor_icon(c);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
+}
+
+/// A labelled 0–N% slider for a setting.
+fn percent_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, title: &str, help: &str) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title));
+            ui.label(RichText::new(help).small().color(MUTED));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true));
+            ui.label(RichText::new(format!("{:.0}%", *v * 100.0)).color(MUTED));
+        });
+    });
 }

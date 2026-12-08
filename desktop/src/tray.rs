@@ -75,6 +75,14 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: "Stop everything".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.cmds.send(HubCmd::StopAll);
+                }),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),

@@ -85,6 +85,8 @@ pub enum Alert {
     Ring(String),
     StopRing(String),
     StopAll,
+    /// Loudness of chimes and rings, 0.0..=1.0.
+    Loudness(f32),
     /// Desktop notification, replacing an earlier one with the same key.
     Show { key: String, title: String, body: String, urgent: bool },
     Close(String),
@@ -108,6 +110,12 @@ impl Alerts {
     }
 }
 
+/// Samples at a loudness from 0 (silent) to 1 (as made); never louder.
+pub fn scaled(samples: &[i16], loudness: f32) -> Vec<i16> {
+    let g = loudness.clamp(0.0, 1.0);
+    samples.iter().map(|&x| (x as f32 * g).round() as i16).collect()
+}
+
 fn run(rx: mpsc::Receiver<Alert>) {
     let cfg = AudioConfig::for_mode(LatencyMode::Balanced);
     let mut queue: VecDeque<i16> = VecDeque::new();
@@ -116,12 +124,13 @@ fn run(rx: mpsc::Receiver<Alert>) {
     let mut idle_since: Option<Instant> = None;
     let notifier = Notifier::connect();
     let mut chunk = Vec::with_capacity(960);
+    let mut loud = 0.7f32;
     loop {
         match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(Alert::Chime) => {
                 // Don't stack chimes when a burst of notifications arrives.
                 if queue.len() < RATE as usize {
-                    queue.extend(chime());
+                    queue.extend(scaled(&chime(), loud));
                 }
             }
             Ok(Alert::Ring(key)) => {
@@ -141,13 +150,14 @@ fn run(rx: mpsc::Receiver<Alert>) {
                 ringer.stop_all();
                 queue.clear();
             }
+            Ok(Alert::Loudness(v)) => loud = v,
             Ok(Alert::Show { key, title, body, urgent }) => notifier.show(&key, &title, &body, urgent),
             Ok(Alert::Close(key)) => notifier.close(&key),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if queue.is_empty() && ringer.active(Instant::now()) {
-            queue.extend(ring_cycle());
+            queue.extend(scaled(&ring_cycle(), loud));
         }
         if queue.is_empty() {
             if player.is_some() && idle_since.get_or_insert_with(Instant::now).elapsed() > IDLE_CLOSE {
@@ -230,6 +240,13 @@ impl Notifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_loudness_scales_and_clamps() {
+        assert_eq!(scaled(&[1000, -1000, 0], 0.5), vec![500, -500, 0]);
+        assert_eq!(scaled(&[1000], 0.0), vec![0]);
+        assert_eq!(scaled(&[30000], 2.0), vec![30000], "never louder than the original");
+    }
 
     fn secs(v: &[i16]) -> f32 {
         v.len() as f32 / 2.0 / RATE as f32

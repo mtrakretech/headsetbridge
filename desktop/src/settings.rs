@@ -34,6 +34,10 @@ pub struct Settings {
     pub mute_pc_while_sending: bool,
     /// Accent color palette index (see `theme::ACCENTS`).
     pub accent: usize,
+    /// Loudness of the chime and call ring in the headset, 0.0..=1.0.
+    pub alert_volume: f32,
+    /// Volume a newly paired phone starts at, 0.0..=1.5.
+    pub default_volume: f32,
 }
 
 impl Default for Settings {
@@ -52,6 +56,8 @@ impl Default for Settings {
             ring_on_calls: true,
             mute_pc_while_sending: true,
             accent: 0,
+            alert_volume: 0.7,
+            default_volume: 1.0,
         }
     }
 }
@@ -110,6 +116,8 @@ mod tests {
         assert!(s.muted_phones.is_empty());
         assert!(s.notify_desktop && s.notify_sound && s.ring_on_calls && s.mute_pc_while_sending);
         assert_eq!(s.accent, 0);
+        assert_eq!(s.alert_volume, 0.7);
+        assert_eq!(s.default_volume, 1.0);
     }
 
     #[test]
