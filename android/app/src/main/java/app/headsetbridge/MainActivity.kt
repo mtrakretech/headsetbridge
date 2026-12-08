@@ -48,8 +48,8 @@ class MainActivity : ComponentActivity() {
         }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) permissionLauncher.launch(wanted.toTypedArray())
         setContent {
-            val accent by CoreBridge.settings.accent.collectAsStateWithLifecycle()
-            HbTheme(accent) {
+            val look by CoreBridge.settings.look.collectAsStateWithLifecycle()
+            HbTheme(look) {
                 HomeScreen(onStartStreaming = ::startStreaming, onStopStreaming = { CaptureService.stop(this) })
             }
         }

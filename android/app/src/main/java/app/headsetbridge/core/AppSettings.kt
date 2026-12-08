@@ -36,9 +36,9 @@ class AppSettings(context: Context) {
     private val _pcAudio = MutableStateFlow(prefs.getBoolean(PC_AUDIO, false))
     /** Play the PC's sound on this phone. */
     val pcAudio: StateFlow<Boolean> = _pcAudio
-    private val _accent = MutableStateFlow(prefs.getInt(ACCENT, 0))
-    /** Accent palette index (see `Hb.accents`). */
-    val accent: StateFlow<Int> = _accent
+    private val _look = MutableStateFlow(Look.fromJson(prefs.getString(LOOK, null)))
+    /** Colors, roundness and gradients (see [Look]). */
+    val look: StateFlow<Look> = _look
 
     fun setPrivacyMode(v: Boolean) { _privacy.value = v; prefs.edit().putBoolean(PRIVACY, v).apply() }
     fun setPauseWhenPcPlays(v: Boolean) { _pause.value = v; prefs.edit().putBoolean(PAUSE, v).apply() }
@@ -54,7 +54,7 @@ class AppSettings(context: Context) {
     val checkUpdates: StateFlow<Boolean> = _checkUpdates
     fun setCheckUpdates(v: Boolean) { _checkUpdates.value = v; prefs.edit().putBoolean(CHECK_UPDATES, v).apply() }
 
-    fun setAccent(v: Int) { _accent.value = v; prefs.edit().putInt(ACCENT, v).apply() }
+    fun setLook(v: Look) { _look.value = v; prefs.edit().putString(LOOK, v.toJson()).apply() }
 
     private companion object {
         const val PRIVACY = "privacy_mode"
@@ -67,6 +67,6 @@ class AppSettings(context: Context) {
         const val FORWARD = "forward_notifications"
         const val SILENCE_ALL = "silence_all"
         const val PC_AUDIO = "pc_audio"
-        const val ACCENT = "accent"
+        const val LOOK = "look"
     }
 }

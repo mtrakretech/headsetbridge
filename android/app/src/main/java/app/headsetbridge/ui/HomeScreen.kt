@@ -120,7 +120,7 @@ fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
                         icon = { Icon(painterResource(t.icon), null) },
                         label = { Text(t.label) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
+                            selectedIconColor = Hb.OnAccent,
                             selectedTextColor = Hb.Text,
                             indicatorColor = Hb.Accent1,
                             unselectedIconColor = Hb.Muted,
@@ -202,7 +202,7 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                         valueRange = 0f..1.5f,
                         enabled = !muted,
                         modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Hb.Accent1, inactiveTrackColor = Hb.Outline),
+                        colors = SliderDefaults.colors(thumbColor = Hb.OnAccent, activeTrackColor = Hb.Accent1, inactiveTrackColor = Hb.Outline),
                     )
                     Spacer(Modifier.width(12.dp))
                     Text("${(volume * 100).toInt()}%", fontFamily = FontFamily.Monospace, color = Hb.Muted, modifier = Modifier.width(48.dp))
@@ -229,15 +229,15 @@ private fun PcSoundCard(pcName: String) {
         ) { CoreBridge.setPcAudio(it) }
         AnimatedVisibility(np != null) {
             val n = np ?: return@AnimatedVisibility
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Hb.SurfaceHi).padding(12.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius)).background(Hb.SurfaceHi).padding(12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(listOf(Hb.Accent1, Hb.Accent2))),
+                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Hb.AccentBrush),
                     contentAlignment = Alignment.Center,
-                ) { Icon(painterResource(R.drawable.ic_computer), null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+                ) { Icon(painterResource(R.drawable.ic_computer), null, tint = Hb.OnAccent, modifier = Modifier.size(22.dp)) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(n.title.ifBlank { n.app }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -257,7 +257,7 @@ private fun PcSoundCard(pcName: String) {
 @Composable
 private fun MediaButton(icon: Int, label: String, primary: Boolean = false, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(40.dp).clip(CircleShape).background(if (primary) Hb.Accent1 else Color.Transparent)) {
-        Icon(painterResource(icon), label, tint = if (primary) Color.White else Hb.Text, modifier = Modifier.size(22.dp))
+        Icon(painterResource(icon), label, tint = if (primary) Hb.OnAccent else Hb.Text, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -287,7 +287,6 @@ private fun SettingsTab() {
     val pauseOnPc by s.pauseWhenPcPlays.collectAsStateWithLifecycle()
     val autoConnect by s.autoConnect.collectAsStateWithLifecycle()
     val mode by s.latencyMode.collectAsStateWithLifecycle()
-    val accent by s.accent.collectAsStateWithLifecycle()
     // Re-check special accesses whenever the user comes back from system settings.
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
@@ -343,7 +342,7 @@ private fun SettingsTab() {
                     onClick = { s.setLatencyMode(m) },
                     enabled = !streaming,
                     shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                    colors = SegmentedButtonDefaults.colors(activeContainerColor = Hb.Accent1, activeContentColor = Color.White, inactiveContainerColor = Hb.SurfaceHi),
+                    colors = SegmentedButtonDefaults.colors(activeContainerColor = Hb.Accent1, activeContentColor = Hb.OnAccent, inactiveContainerColor = Hb.SurfaceHi),
                 ) { Text(label) }
             }
         }
@@ -358,22 +357,7 @@ private fun SettingsTab() {
         )
     }
 
-    Section("Look") {
-        Text("Accent color", style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Hb.accents.forEachIndexed { i, a ->
-                val selected = i == accent
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(a.main, a.second)))
-                        .border(if (selected) 3.dp else 0.dp, Color.White, CircleShape)
-                        .clickable { s.setAccent(i) },
-                    contentAlignment = Alignment.Center,
-                ) { if (selected) Icon(painterResource(R.drawable.ic_check), a.name, tint = Color.White, modifier = Modifier.size(20.dp)) }
-            }
-        }
-        Text(Hb.accents[accent.coerceIn(Hb.accents.indices)].name, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
-    }
+    AppearanceSection()
 
     Advanced(streaming)
 
@@ -388,7 +372,7 @@ private fun SettingsTab() {
 @Composable
 private fun PermissionRow(title: String, help: String, onGrant: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Hb.Warn.copy(alpha = 0.12f)).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius)).background(Hb.Warn.copy(alpha = 0.12f)).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -404,9 +388,9 @@ private fun PermissionRow(title: String, help: String, onGrant: () -> Unit) {
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Hb.Accent1, Hb.Accent2))),
+            Modifier.size(44.dp).clip(CircleShape).background(Hb.AccentBrush),
             contentAlignment = Alignment.Center,
-        ) { Icon(painterResource(R.drawable.ic_headphones), null, tint = Color.White, modifier = Modifier.size(24.dp)) }
+        ) { Icon(painterResource(R.drawable.ic_headphones), null, tint = Hb.OnAccent, modifier = Modifier.size(24.dp)) }
         Spacer(Modifier.width(12.dp))
         Column {
             Text("HeadsetBridge", style = MaterialTheme.typography.titleLarge)
@@ -429,9 +413,9 @@ private fun HeroCard(
 ) {
     val connected = state is ConnState.Connected
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius * 2))
             .background(Brush.verticalGradient(listOf(Hb.HeroTop, Hb.Surface)))
-            .border(1.dp, Hb.Outline, RoundedCornerShape(32.dp))
+            .border(1.dp, Hb.Outline, RoundedCornerShape(Hb.radius * 2))
             .padding(24.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -453,7 +437,7 @@ private fun HeroCard(
                 Text(
                     state.code.chunked(3).joinToString(" "),
                     fontSize = 44.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Hb.Text,
-                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Hb.SurfaceHi).padding(horizontal = 20.dp, vertical = 6.dp),
+                    modifier = Modifier.clip(RoundedCornerShape(Hb.radius)).background(Hb.SurfaceHi).padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,13 +470,13 @@ private fun BigButton(streaming: Boolean, enabled: Boolean, level: Float, onClic
         }
         Box(
             Modifier.size(128.dp).scale(press).clip(CircleShape)
-                .background(if (enabled) Brush.linearGradient(listOf(fill, Hb.Accent2)) else Brush.linearGradient(listOf(fill, fill)))
+                .background(if (enabled) Brush.linearGradient(listOf(fill, if (Hb.look.gradients) Hb.Accent2 else fill)) else Brush.linearGradient(listOf(fill, fill)))
                 .clickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(40.dp)) {
                 if (streaming) {
-                    drawRoundRect(Color.White, topLeft = Offset(size.width * 0.15f, size.height * 0.15f), size = Size(size.width * 0.7f, size.height * 0.7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f))
+                    drawRoundRect(Hb.OnAccent, topLeft = Offset(size.width * 0.15f, size.height * 0.15f), size = Size(size.width * 0.7f, size.height * 0.7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f))
                 } else {
                     val p = Path().apply {
                         moveTo(size.width * 0.28f, size.height * 0.12f)
@@ -500,7 +484,7 @@ private fun BigButton(streaming: Boolean, enabled: Boolean, level: Float, onClic
                         lineTo(size.width * 0.28f, size.height * 0.88f)
                         close()
                     }
-                    drawPath(p, if (enabled) Color.White else Hb.Muted)
+                    drawPath(p, if (enabled) Hb.OnAccent else Hb.Muted)
                 }
             }
         }
@@ -528,7 +512,7 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
             val paired = saved?.fingerprintHex == pc.fp
             val current = paired && state is ConnState.Connected
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius))
                     .background(if (current) Hb.Accent1.copy(alpha = 0.16f) else Hb.SurfaceHi)
                     .clickable { CoreBridge.connect(pc) }
                     .padding(14.dp),
@@ -583,25 +567,25 @@ private fun Advanced(streaming: Boolean) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = Hb.Accent2, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Hb.Surface).border(1.dp, Hb.Outline, RoundedCornerShape(24.dp)).padding(18.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius * 1.4f)).background(Hb.Surface).border(1.dp, Hb.Outline, RoundedCornerShape(Hb.radius * 1.4f)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) { content() }
     }
 }
 
 @Composable
-private fun ToggleRow(title: String, help: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(title: String, help: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = if (enabled) Hb.Text else Hb.Muted)
             Text(help, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked, onChange, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = Hb.Accent1, checkedThumbColor = Color.White, uncheckedTrackColor = Hb.SurfaceHi))
+        Switch(checked, onChange, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = Hb.Accent1, checkedThumbColor = Hb.OnAccent, uncheckedTrackColor = Hb.SurfaceHi))
     }
 }
 
@@ -627,7 +611,7 @@ private fun StopEverything() {
         androidx.compose.material3.OutlinedButton(
             onClick = { CoreBridge.stopEverything(ctx) },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(Hb.radius),
             border = androidx.compose.foundation.BorderStroke(1.dp, Hb.Danger.copy(alpha = 0.6f)),
             colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Hb.Danger),
         ) {

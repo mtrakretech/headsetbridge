@@ -48,6 +48,13 @@ class AppSettingsTest {
         assertTrue(s.forwardNotifications.value)
         assertFalse("silencing ringtone needs an explicit opt-in", s.silenceAll.value)
         assertFalse(s.pcAudio.value)
-        assertEquals(0, s.accent.value)
+        assertEquals(Look.default, s.look.value)
+    }
+
+    @Test
+    fun lookIsRemembered() {
+        val custom = Look.default.copy(preset = "Custom", accent = 0x80FF0000L, radius = 4)
+        AppSettings(ctx).setLook(custom)
+        assertEquals(custom, AppSettings(ctx).look.value)
     }
 }
