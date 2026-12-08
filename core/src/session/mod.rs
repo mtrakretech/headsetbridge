@@ -8,6 +8,8 @@ pub use sender::{ConnState, PendingSession, SenderSession, SenderStats, SenderSu
 /// QUIC application close codes.
 pub const CLOSE_REJECTED: u32 = 1;
 pub const CLOSE_PROTOCOL: u32 = 2;
+/// Pairing not decided in time, or superseded by a newer attempt: the phone may retry.
+pub const CLOSE_PAIRING_ENDED: u32 = 3;
 pub const CLOSE_SHUTDOWN: u32 = 0;
 
 /// Microseconds on a monotonic clock local to this process.

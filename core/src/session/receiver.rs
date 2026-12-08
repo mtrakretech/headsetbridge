@@ -1,6 +1,6 @@
 //! PC side: accept phones, run pairing approval, deliver audio packets and control events.
 
-use super::{CLOSE_PROTOCOL, CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
+use super::{CLOSE_PAIRING_ENDED, CLOSE_PROTOCOL, CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
 use crate::audio::AudioConfig;
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
 use crate::proto::{AudioPacket, ControlMsg, PROTOCOL_VERSION, read_frame, write_frame};
@@ -8,6 +8,7 @@ use crate::transport::{peer_fingerprint, server_config};
 use crate::trust::TrustStore;
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -16,15 +17,25 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_PAIRINGS: usize = 4;
 const AUDIO_QUEUE: usize = 512;
+static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+
+/// One pending pairing: the decision channel plus an id so a replaced attempt can tell it lost.
+struct Pending {
+    attempt: u64,
+    decide: oneshot::Sender<bool>,
+}
 
 #[derive(Debug)]
 pub enum ReceiverEvent {
     /// An unknown phone wants to pair; show `code` and call `approve` or `reject`.
     PairingRequest { fp: Fingerprint, name: String, code: String },
+    /// The pairing request for `fp` is over (phone left, timed out, or replaced): drop its prompt.
+    PairingEnded { fp: Fingerprint },
     /// A paired phone started streaming. Packets arrive with their arrival time (µs).
-    PhoneConnected { fp: Fingerprint, name: String, config: AudioConfig, audio: mpsc::Receiver<(AudioPacket, u64)> },
-    /// The phone stopped streaming or disconnected.
-    PhoneDisconnected { fp: Fingerprint },
+    /// `conn` identifies this stream; the matching `PhoneDisconnected` carries the same value.
+    PhoneConnected { fp: Fingerprint, conn: u64, name: String, config: AudioConfig, audio: mpsc::Receiver<(AudioPacket, u64)> },
+    /// The stream `conn` of phone `fp` stopped or its connection closed.
+    PhoneDisconnected { fp: Fingerprint, conn: u64 },
     Marker { fp: Fingerprint, capture_ts_us: u64, arrival_us: u64 },
 }
 
@@ -32,7 +43,7 @@ struct Inner {
     id: DeviceIdentity,
     name: String,
     trust: Arc<RwLock<TrustStore>>,
-    pending: Mutex<HashMap<Fingerprint, oneshot::Sender<bool>>>,
+    pending: Mutex<HashMap<Fingerprint, Pending>>,
     events: mpsc::Sender<ReceiverEvent>,
 }
 
@@ -71,8 +82,10 @@ impl ReceiverServer {
         self.endpoint.local_addr().map(|a| a.port()).unwrap_or(0)
     }
 
-    /// Trusts the phone (persisted) and lets its pending connection continue.
+    /// Trusts the phone (persisted) and lets its pending connection continue. Does nothing
+    /// if that phone is no longer waiting: a stale prompt must not grant trust.
     pub fn approve(&self, fp: Fingerprint, name: String) {
+        let Some(p) = self.inner.pending.lock().unwrap().remove(&fp) else { return };
         {
             let mut t = self.inner.trust.write().unwrap();
             t.add(fp, name);
@@ -80,14 +93,12 @@ impl ReceiverServer {
                 log_err("saving trust store", &e);
             }
         }
-        if let Some(tx) = self.inner.pending.lock().unwrap().remove(&fp) {
-            let _ = tx.send(true);
-        }
+        let _ = p.decide.send(true);
     }
 
     pub fn reject(&self, fp: Fingerprint) {
-        if let Some(tx) = self.inner.pending.lock().unwrap().remove(&fp) {
-            let _ = tx.send(false);
+        if let Some(p) = self.inner.pending.lock().unwrap().remove(&fp) {
+            let _ = p.decide.send(false);
         }
     }
 }
@@ -118,8 +129,12 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     };
 
     let trusted = inner.trust.read().unwrap().contains(&fp);
-    if !trusted && !await_approval(&inner, fp, &name).await {
-        return close(&conn, CLOSE_REJECTED, b"rejected");
+    if !trusted {
+        match await_approval(&inner, &conn, fp, &name).await {
+            Approval::Approved => {}
+            Approval::Rejected => return close(&conn, CLOSE_REJECTED, b"rejected"),
+            Approval::Ended => return close(&conn, CLOSE_PAIRING_ENDED, b"pairing ended"),
+        }
     }
     if write_frame(&mut send, &ControlMsg::Welcome { device_name: inner.name.clone() }).await.is_err() {
         return;
@@ -136,17 +151,19 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     });
 
     let mut audio_tx: Option<mpsc::Sender<(AudioPacket, u64)>> = None;
+    let mut stream_id = 0u64;
     loop {
         tokio::select! {
             m = ctrl_rx.recv() => match m {
                 Some(ControlMsg::StreamStart { config }) => {
                     let (tx, rx) = mpsc::channel(AUDIO_QUEUE);
                     audio_tx = Some(tx);
-                    let _ = inner.events.send(ReceiverEvent::PhoneConnected { fp, name: name.clone(), config, audio: rx }).await;
+                    stream_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+                    let _ = inner.events.send(ReceiverEvent::PhoneConnected { fp, conn: stream_id, name: name.clone(), config, audio: rx }).await;
                 }
                 Some(ControlMsg::StreamStop) => {
                     if audio_tx.take().is_some() {
-                        let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp }).await;
+                        let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp, conn: stream_id }).await;
                     }
                 }
                 Some(ControlMsg::LatencyMarker { capture_ts_us }) => {
@@ -170,24 +187,53 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
         }
     }
     if audio_tx.is_some() {
-        let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp }).await;
+        let _ = inner.events.send(ReceiverEvent::PhoneDisconnected { fp, conn: stream_id }).await;
     }
 }
 
-/// Emits a pairing request and waits for the user's decision (30 s timeout = reject).
-async fn await_approval(inner: &Arc<Inner>, fp: Fingerprint, name: &str) -> bool {
+enum Approval {
+    Approved,
+    Rejected,
+    /// The phone left, the request timed out, or a newer attempt from the same phone replaced it.
+    Ended,
+}
+
+/// Emits a pairing request and waits for the user's decision, the phone leaving, or 30 s.
+/// A retry from the same phone replaces the older request instead of being refused.
+async fn await_approval(inner: &Arc<Inner>, conn: &quinn::Connection, fp: Fingerprint, name: &str) -> Approval {
+    let attempt = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let rx = {
         let mut pending = inner.pending.lock().unwrap();
-        if pending.len() >= MAX_PENDING_PAIRINGS || pending.contains_key(&fp) {
-            return false;
+        if pending.len() >= MAX_PENDING_PAIRINGS && !pending.contains_key(&fp) {
+            return Approval::Ended;
         }
         let (tx, rx) = oneshot::channel();
-        pending.insert(fp, tx);
+        // Dropping the old sender ends the older attempt (its rx errors out).
+        pending.insert(fp, Pending { attempt, decide: tx });
         rx
     };
     let code = pairing_code(&inner.id.fingerprint(), &fp);
     let _ = inner.events.send(ReceiverEvent::PairingRequest { fp, name: name.to_string(), code }).await;
-    let decision = matches!(tokio::time::timeout(PAIRING_TIMEOUT, rx).await, Ok(Ok(true)));
-    inner.pending.lock().unwrap().remove(&fp);
-    decision
+    let outcome = tokio::select! {
+        r = tokio::time::timeout(PAIRING_TIMEOUT, rx) => match r {
+            Ok(Ok(true)) => Approval::Approved,
+            Ok(Ok(false)) => Approval::Rejected,
+            _ => Approval::Ended,
+        },
+        _ = conn.closed() => Approval::Ended,
+    };
+    if matches!(outcome, Approval::Ended) {
+        let mine = {
+            let mut pending = inner.pending.lock().unwrap();
+            let mine = pending.get(&fp).is_some_and(|p| p.attempt == attempt);
+            if mine {
+                pending.remove(&fp);
+            }
+            mine
+        };
+        if mine {
+            let _ = inner.events.send(ReceiverEvent::PairingEnded { fp }).await;
+        }
+    }
+    outcome
 }

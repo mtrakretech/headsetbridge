@@ -206,3 +206,59 @@ async fn sender_reconnects_after_receiver_restart() {
     assert!(timeout(Duration::from_secs(2), audio.recv()).await.unwrap().is_some(), "frames flow again");
     sup.shutdown();
 }
+
+/// Review fix 1: a reconnect while the PC still holds the old connection must not let the
+/// old connection's late disconnect tear down the new stream.
+#[tokio::test]
+async fn stale_disconnect_carries_old_conn_id() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let mut s1 = pair(&mut pc, &phone).await;
+    s1.start(cfg()).unwrap();
+    let c1 = match next_event(&mut pc).await {
+        ReceiverEvent::PhoneConnected { conn, .. } => conn,
+        _ => panic!("expected PhoneConnected"),
+    };
+    let pin = Some(pc.id.fingerprint());
+    let mut s2 = SenderSession::open(addr(&pc), &phone, pin, "phone").await.unwrap().accepted().await.unwrap();
+    s2.start(cfg()).unwrap();
+    let c2 = match next_event(&mut pc).await {
+        ReceiverEvent::PhoneConnected { conn, .. } => conn,
+        _ => panic!("expected PhoneConnected"),
+    };
+    assert_ne!(c1, c2);
+    drop(s1);
+    match next_event(&mut pc).await {
+        ReceiverEvent::PhoneDisconnected { conn, .. } => assert_eq!(conn, c1, "disconnect names the old connection"),
+        e => panic!("expected PhoneDisconnected, got {e:?}"),
+    }
+}
+
+/// Review fix 2: a phone that drops during pairing and retries gets a fresh prompt, not a rejection.
+#[tokio::test]
+async fn pairing_retry_after_drop_gets_fresh_request() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let p1 = SenderSession::open(addr(&pc), &phone, None, "phone").await.unwrap();
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::PairingRequest { .. }));
+    drop(p1);
+    match next_event(&mut pc).await {
+        ReceiverEvent::PairingEnded { fp } => assert_eq!(fp, phone.fingerprint()),
+        e => panic!("expected PairingEnded, got {e:?}"),
+    }
+    let s = pair(&mut pc, &phone).await;
+    drop(s);
+}
+
+/// Review fix 3: approving a prompt whose phone already left must not trust that phone.
+#[tokio::test]
+async fn late_approve_does_not_trust() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let p1 = SenderSession::open(addr(&pc), &phone, None, "phone").await.unwrap();
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::PairingRequest { .. }));
+    drop(p1);
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::PairingEnded { .. }));
+    pc.server.approve(phone.fingerprint(), "phone".into());
+    assert!(!pc.trust.read().unwrap().contains(&phone.fingerprint()));
+}

@@ -60,6 +60,7 @@ pub enum HubCmd {
 }
 
 struct PipelineHandle {
+    conn: u64,
     volume: Arc<AtomicU32>,
     markers: std::sync::mpsc::Sender<u64>,
     stop: Arc<AtomicBool>,
@@ -123,17 +124,25 @@ async fn run(
                             state.lock().unwrap().pairing.push(PairingPrompt { fp, name, code });
                         }
                     }
-                    ReceiverEvent::PhoneConnected { fp, name, config, audio } => {
+                    ReceiverEvent::PairingEnded { fp } => {
+                        state.lock().unwrap().pairing.retain(|p| p.fp != fp);
+                    }
+                    ReceiverEvent::PhoneConnected { fp, conn, name, config, audio } => {
                         eprintln!("{name} streaming ({} ms frames)", config.frame_ms);
                         if let Some(old) = pipelines.remove(&fp) {
                             old.stop.store(true, Ordering::Relaxed);
                         }
                         let volume = *settings.volume_per_phone.get(&fp.to_hex()).unwrap_or(&1.0);
-                        let handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, volume, state.clone(), repaint.clone());
+                        let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, volume, state.clone(), repaint.clone());
+                        handle.conn = conn;
                         pipelines.insert(fp, handle);
                         state.lock().unwrap().phones.insert(fp, PhoneView { name, streaming: true, volume, buffer_ms: 0, last_latency_ms: None });
                     }
-                    ReceiverEvent::PhoneDisconnected { fp } => {
+                    ReceiverEvent::PhoneDisconnected { fp, conn } => {
+                        // A late disconnect from an older connection must not stop the current stream.
+                        if pipelines.get(&fp).is_none_or(|p| p.conn != conn) {
+                            continue;
+                        }
                         if let Some(p) = pipelines.remove(&fp) {
                             p.stop.store(true, Ordering::Relaxed);
                         }
@@ -205,7 +214,7 @@ fn spawn_pipeline(
     let vol = Arc::new(AtomicU32::new(volume.to_bits()));
     let stop = Arc::new(AtomicBool::new(false));
     let (marker_tx, marker_rx) = std::sync::mpsc::channel::<u64>();
-    let handle = PipelineHandle { volume: vol.clone(), markers: marker_tx, stop: stop.clone() };
+    let handle = PipelineHandle { conn: 0, volume: vol.clone(), markers: marker_tx, stop: stop.clone() };
     std::thread::Builder::new()
         .name(format!("phone-{}", &fp.to_hex()[..8]))
         .spawn(move || {

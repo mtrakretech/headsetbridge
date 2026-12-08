@@ -81,6 +81,13 @@ impl JitterBuffer {
         (last - first + 1) * self.frame_ms
     }
 
+    fn depth_ms_from(&self, first: u32) -> u32 {
+        match self.frames.last_key_value() {
+            Some((&last, _)) if last >= first => (last - first + 1) * self.frame_ms,
+            _ => 0,
+        }
+    }
+
     pub fn pop(&mut self, now_us: u64) -> Pop {
         if !self.playing {
             if self.frames.is_empty() || self.depth_ms() < self.target_ms() {
@@ -97,16 +104,27 @@ impl JitterBuffer {
             return Pop::Underrun;
         }
 
-        let depth = self.depth_ms();
+        let mut depth = self.depth_ms();
         let target = self.target_ms();
-        let next = self.next_seq.unwrap();
+        let mut next = self.next_seq.unwrap();
+
+        // Way past the largest target (output stalled, or a burst after Wi-Fi power save):
+        // jump straight back to target instead of shedding one frame every 500 ms.
+        if depth > self.max_target_ms + 2 * self.frame_ms {
+            let last = *self.frames.last_key_value().unwrap().0;
+            let keep = (target / self.frame_ms).max(1);
+            next = last + 1 - keep;
+            self.frames = self.frames.split_off(&next);
+            self.high_since = None;
+            self.low_since = None;
+            depth = self.depth_ms_from(next);
+        }
 
         // Sender clock slower than ours: buffer drains. Conceal one frame without advancing.
         if sustained(&mut self.low_since, depth < target, now_us) {
             return Pop::Missing;
         }
         // Sender clock faster (or jitter calmed down): drop the oldest frame to cut latency.
-        let mut next = next;
         if sustained(&mut self.high_since, depth > target + 2 * self.frame_ms, now_us) {
             self.frames.remove(&next);
             next += 1;
@@ -313,5 +331,23 @@ mod tests {
     fn slow_sender_does_not_underrun_repeatedly() {
         let (_, underruns) = drift_sim(0.999);
         assert!(underruns <= 1, "{underruns} underruns");
+    }
+
+    /// Review fix 7: after a 2 s output stall the backlog is shed in one step, not over minutes.
+    #[test]
+    fn stall_backlog_resyncs_at_once() {
+        let mut jb = balanced();
+        for seq in 0..3 {
+            jb.push(pkt(seq), seq as u64 * F);
+        }
+        assert!(seq_of(&jb.pop(30_000)).is_some());
+        // Output stalls for 2 s while packets keep arriving.
+        for seq in 3..203 {
+            jb.push(pkt(seq), seq as u64 * F);
+        }
+        let p = jb.pop(2_030_000);
+        assert!(seq_of(&p).unwrap() >= 200 - 6, "played stale frame {:?}", seq_of(&p));
+        assert!(jb.depth_ms() <= jb.target_ms() + 20, "depth {} target {}", jb.depth_ms(), jb.target_ms());
+        assert!(jb.frames.len() <= 10, "backlog kept: {}", jb.frames.len());
     }
 }
