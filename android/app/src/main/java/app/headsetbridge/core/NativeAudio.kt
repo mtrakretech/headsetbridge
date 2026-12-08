@@ -10,4 +10,8 @@ object NativeAudio {
 
     @JvmStatic
     external fun pushPcm(handle: Long, buf: ByteBuffer, frames: Int)
+
+    /** Fills [buf] with [frames] stereo PCM16 LE frames of PC audio; true if any is real audio. */
+    @JvmStatic
+    external fun pullPcm(handle: Long, buf: ByteBuffer, frames: Int): Boolean
 }

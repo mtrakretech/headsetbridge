@@ -27,6 +27,18 @@ class AppSettings(context: Context) {
         runCatching { LatencyMode.valueOf(prefs.getString(MODE, null) ?: "") }.getOrDefault(LatencyMode.BALANCED)
     )
     val latencyMode: StateFlow<LatencyMode> = _mode
+    private val _forward = MutableStateFlow(prefs.getBoolean(FORWARD, true))
+    /** Send phone notifications and incoming calls to the PC. */
+    val forwardNotifications: StateFlow<Boolean> = _forward
+    private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, false))
+    /** While streaming, also silence notification, ringtone and system sounds on the phone. */
+    val silenceAll: StateFlow<Boolean> = _silenceAll
+    private val _pcAudio = MutableStateFlow(prefs.getBoolean(PC_AUDIO, false))
+    /** Play the PC's sound on this phone. */
+    val pcAudio: StateFlow<Boolean> = _pcAudio
+    private val _accent = MutableStateFlow(prefs.getInt(ACCENT, 0))
+    /** Accent palette index (see `Hb.accents`). */
+    val accent: StateFlow<Int> = _accent
 
     fun setPrivacyMode(v: Boolean) { _privacy.value = v; prefs.edit().putBoolean(PRIVACY, v).apply() }
     fun setPauseWhenPcPlays(v: Boolean) { _pause.value = v; prefs.edit().putBoolean(PAUSE, v).apply() }
@@ -34,6 +46,10 @@ class AppSettings(context: Context) {
     fun setRemoteVolume(v: Float) { _volume.value = v; prefs.edit().putFloat(VOLUME, v).apply() }
     fun setRemoteMuted(v: Boolean) { _muted.value = v; prefs.edit().putBoolean(MUTED, v).apply() }
     fun setLatencyMode(m: LatencyMode) { _mode.value = m; prefs.edit().putString(MODE, m.name).apply() }
+    fun setForwardNotifications(v: Boolean) { _forward.value = v; prefs.edit().putBoolean(FORWARD, v).apply() }
+    fun setSilenceAll(v: Boolean) { _silenceAll.value = v; prefs.edit().putBoolean(SILENCE_ALL, v).apply() }
+    fun setPcAudio(v: Boolean) { _pcAudio.value = v; prefs.edit().putBoolean(PC_AUDIO, v).apply() }
+    fun setAccent(v: Int) { _accent.value = v; prefs.edit().putInt(ACCENT, v).apply() }
 
     private companion object {
         const val PRIVACY = "privacy_mode"
@@ -42,5 +58,9 @@ class AppSettings(context: Context) {
         const val VOLUME = "remote_volume"
         const val MUTED = "remote_muted"
         const val MODE = "latency_mode"
+        const val FORWARD = "forward_notifications"
+        const val SILENCE_ALL = "silence_all"
+        const val PC_AUDIO = "pc_audio"
+        const val ACCENT = "accent"
     }
 }

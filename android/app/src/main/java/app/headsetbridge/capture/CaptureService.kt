@@ -101,19 +101,32 @@ class CaptureService : Service() {
         projection = mp
         acquireLocks()
         CoreBridge.discovery.acquire()
-        if (CoreBridge.settings.privacyMode.value) privacy.engage()
+        applyPrivacy()
         CoreBridge.startStream()
         running = true
         watchJob = scope.launch {
-            combine(CoreBridge.state, CoreBridge.settings.remoteMuted, CoreBridge.pcName, CoreBridge.settings.privacyMode) { _, _, _, privacyOn -> privacyOn }
-                .collect { privacyOn ->
-                    // Privacy can be switched while streaming.
-                    if (privacyOn && !privacy.engaged) privacy.engage() else if (!privacyOn && privacy.engaged) privacy.release()
+            combine(
+                CoreBridge.state, CoreBridge.settings.remoteMuted, CoreBridge.pcName,
+                CoreBridge.settings.privacyMode, CoreBridge.settings.silenceAll, CoreBridge.pcStream,
+            ) { _ -> Unit }
+                .collect {
+                    // Privacy options can be switched while streaming.
+                    applyPrivacy()
                     getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification())
                 }
         }
         worker = Thread({ captureLoop(mp) }, "hb-capture").also { it.start() }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Phone silent while its sound goes to the PC. Media stays audible while the PC's sound
+     * plays here (that is what the user wants to hear); notifications/ring follow "silence all".
+     */
+    private fun applyPrivacy() {
+        val s = CoreBridge.settings
+        val on = s.privacyMode.value
+        privacy.apply(music = on && !CoreBridge.pcStream.value, others = on && s.silenceAll.value)
     }
 
     private fun projectionData(intent: Intent?): Intent? = when {
@@ -204,7 +217,13 @@ class CaptureService : Service() {
             is ConnState.AwaitingApproval -> "Approve this phone on $pc"
             else -> "Reconnecting to $pc…"
         }
-        val text = if (CoreBridge.settings.privacyMode.value) "Phone speaker silent · sound goes to the PC" else "Sound plays on the phone and the PC"
+        val s = CoreBridge.settings
+        val text = when {
+            CoreBridge.pcStream.value -> "Playing your PC's sound here"
+            s.privacyMode.value && s.silenceAll.value -> "Phone fully silent · media, alerts and calls go to the PC"
+            s.privacyMode.value -> "Phone speaker silent · sound goes to the PC"
+            else -> "Sound plays on the phone and the PC"
+        }
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(title)
             .setContentText(text)

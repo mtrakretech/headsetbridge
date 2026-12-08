@@ -41,4 +41,13 @@ class AppSettingsTest {
         assertTrue(s.remoteMuted.value)
         assertEquals(LatencyMode.LOW, s.latencyMode.value)
     }
+
+    @Test
+    fun phase3Defaults() {
+        val s = AppSettings(ctx)
+        assertTrue(s.forwardNotifications.value)
+        assertFalse("silencing ringtone needs an explicit opt-in", s.silenceAll.value)
+        assertFalse(s.pcAudio.value)
+        assertEquals(0, s.accent.value)
+    }
 }
