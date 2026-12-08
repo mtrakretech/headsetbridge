@@ -3,6 +3,7 @@ mod app;
 mod autostart;
 mod discovery;
 mod drift;
+mod icons;
 mod media;
 mod player;
 mod receiver;

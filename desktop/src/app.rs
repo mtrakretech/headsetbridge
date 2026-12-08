@@ -1,6 +1,7 @@
 //! The HeadsetBridge window: sidebar (Home / Phones / Settings), live phone cards with
 //! level meters and controls, pairing dialog.
 
+use crate::icons::{self, Icon};
 use crate::receiver::{Hub, HubCmd, PhoneView};
 use crate::settings::Settings;
 use crate::theme::{self, ACCENT, ACCENT2, BORDER, CARD_HI, DANGER, MUTED, OK, SIDEBAR, TEXT, WARN};
@@ -108,7 +109,7 @@ impl eframe::App for App {
                 ui.set_width(380.0);
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("📱").size(40.0));
+                    icons::icon(ui, Icon::Phone, 44.0, ACCENT2);
                     ui.label(RichText::new("Pair new phone?").size(22.0).strong());
                     ui.label(RichText::new(format!("{} wants to play its audio on this PC.", p.name)).color(MUTED));
                     ui.add_space(10.0);
@@ -159,7 +160,7 @@ impl App {
             let p = ui.painter();
             p.circle_filled(rect.center(), 17.0, ACCENT);
             p.circle_filled(rect.center() + egui::vec2(5.0, 5.0), 12.0, theme::mix(ACCENT, ACCENT2, 0.7));
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, "🎧", egui::FontId::proportional(17.0), Color32::WHITE);
+            icons::paint(p, rect.shrink(6.0), Icon::Headphones, Color32::WHITE);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
@@ -167,7 +168,7 @@ impl App {
             });
         });
         ui.add_space(22.0);
-        for (page, icon, label) in [(Page::Home, "🏠", "Home"), (Page::Phones, "📱", "Phones"), (Page::Settings, "⚙", "Settings")] {
+        for (page, icon, label) in [(Page::Home, Icon::Home, "Home"), (Page::Phones, Icon::Phone, "Phones"), (Page::Settings, Icon::Gear, "Settings")] {
             if nav_item(ui, icon, label, self.page == page) {
                 self.page = page;
             }
@@ -204,7 +205,7 @@ impl App {
         if let Some(e) = &snap.error {
             theme::card().fill(DANGER.gamma_multiply(0.15)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("⚠ {e}")).color(DANGER));
+                ui.label(RichText::new(format!("Problem: {e}")).color(DANGER));
             });
             ui.add_space(10.0);
         }
@@ -251,7 +252,7 @@ impl App {
                     p.circle_stroke(c, r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), a)));
                 }
                 p.circle_filled(c, 30.0, theme::mix(ACCENT, ACCENT2, 0.35));
-                p.text(c, egui::Align2::CENTER_CENTER, "📱", egui::FontId::proportional(26.0), Color32::WHITE);
+                icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(30.0)), Icon::Phone, Color32::WHITE);
                 ui.label(RichText::new("Listening for phones").size(17.0).strong());
                 ui.label(
                     RichText::new(if snap.discoverable {
@@ -307,8 +308,9 @@ impl App {
             meter(ui, *m);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let icon = if v.muted { "🔇" } else { "🔊" };
-                if ui.add(egui::Button::new(RichText::new(icon).size(18.0)).min_size(egui::vec2(42.0, 36.0))).on_hover_text(if v.muted { "Unmute" } else { "Mute" }).clicked() {
+                let b = ui.add(egui::Button::new("").min_size(egui::vec2(44.0, 36.0)).fill(if v.muted { WARN.gamma_multiply(0.25) } else { CARD_HI }));
+                icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)), if v.muted { Icon::Muted } else { Icon::Speaker }, if v.muted { WARN } else { TEXT });
+                if b.on_hover_text(if v.muted { "Unmute" } else { "Mute" }).clicked() {
                     self.send(HubCmd::SetMute(fp, !v.muted));
                 }
                 let mut vol = v.volume;
@@ -442,7 +444,7 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(14.0);
 }
 
-fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool {
+fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || selected, 0.12);
     let p = ui.painter();
@@ -455,7 +457,7 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool 
         p.rect_filled(bar, CornerRadius::same(2), ACCENT);
     }
     let col = if selected { TEXT } else { theme::mix(MUTED, TEXT, hover) };
-    p.text(rect.left_center() + egui::vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(16.0), col);
+    icons::paint(p, egui::Rect::from_center_size(rect.left_center() + egui::vec2(24.0, 0.0), Vec2::splat(20.0)), icon, col);
     p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
     ui.add_space(2.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()

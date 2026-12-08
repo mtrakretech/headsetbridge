@@ -1,0 +1,78 @@
+//! Small vector icons painted with egui shapes (the bundled fonts have no emoji).
+
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Home,
+    Phone,
+    Gear,
+    Speaker,
+    Muted,
+    Headphones,
+}
+
+pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let w = (s * 0.09).max(1.4);
+    let st = Stroke::new(w, color);
+    let at = |x: f32, y: f32| -> Pos2 { pos2(c.x + x * s, c.y + y * s) };
+    match icon {
+        Icon::Home => {
+            p.add(Shape::line(vec![at(-0.38, 0.0), at(0.0, -0.36), at(0.38, 0.0)], st));
+            p.add(Shape::line(vec![at(-0.27, -0.08), at(-0.27, 0.36), at(0.27, 0.36), at(0.27, -0.08)], st));
+            p.line_segment([at(-0.06, 0.36), at(-0.06, 0.12)], st);
+            p.line_segment([at(0.06, 0.12), at(0.06, 0.36)], st);
+            p.line_segment([at(-0.06, 0.12), at(0.06, 0.12)], st);
+        }
+        Icon::Phone => {
+            let r = Rect::from_center_size(c, vec2(s * 0.5, s * 0.8));
+            p.rect_stroke(r, CornerRadius::same((s * 0.1) as u8), st, egui::StrokeKind::Middle);
+            p.circle_filled(at(0.0, 0.28), w * 0.9, color);
+        }
+        Icon::Gear => {
+            p.circle_stroke(c, s * 0.2, st);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = Vec2::angled(a);
+                p.line_segment([c + d * s * 0.27, c + d * s * 0.4], Stroke::new(w * 1.5, color));
+            }
+            p.circle_stroke(c, s * 0.29, st);
+        }
+        Icon::Speaker | Icon::Muted => {
+            let body = vec![at(-0.38, -0.12), at(-0.2, -0.12), at(0.02, -0.32), at(0.02, 0.32), at(-0.2, 0.12), at(-0.38, 0.12)];
+            p.add(Shape::convex_polygon(body, color, Stroke::NONE));
+            if matches!(icon, Icon::Speaker) {
+                for (r, a) in [(0.18, 0.75f32), (0.32, 0.8)] {
+                    let pts: Vec<Pos2> = (0..=12).map(|i| {
+                        let t = -a + 2.0 * a * i as f32 / 12.0;
+                        at(0.04 + r * t.cos(), r * t.sin())
+                    }).collect();
+                    p.add(Shape::line(pts, st));
+                }
+            } else {
+                p.line_segment([at(0.14, -0.14), at(0.40, 0.14)], st);
+                p.line_segment([at(0.14, 0.14), at(0.40, -0.14)], st);
+            }
+        }
+        Icon::Headphones => {
+            let pts: Vec<Pos2> = (0..=20).map(|i| {
+                let t = std::f32::consts::PI * (1.0 + i as f32 / 20.0);
+                at(0.32 * t.cos(), 0.06 + 0.32 * t.sin())
+            }).collect();
+            p.add(Shape::line(pts, Stroke::new(w * 1.2, color)));
+            for x in [-0.32, 0.32] {
+                let r = Rect::from_center_size(at(x, 0.2), vec2(s * 0.16, s * 0.3));
+                p.rect_filled(r, CornerRadius::same((s * 0.06) as u8), color);
+            }
+        }
+    }
+}
+
+/// Allocates a square and paints an icon in it.
+pub fn icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    paint(ui.painter(), rect, icon, color);
+    resp
+}
