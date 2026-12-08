@@ -39,23 +39,61 @@ pub fn display(s: &str) -> String {
 }
 
 fn display_line(line: &str) -> String {
-    // Group words into runs: right-to-left words stand alone, consecutive left-to-right
-    // words (English, numbers) stay together and keep their own order.
+    // Split into runs: right-to-left letters, left-to-right text (Latin words and numbers,
+    // with the spaces and punctuation between them), and single neutral characters
+    // (spaces, punctuation, emoji). Laying the runs out in reverse puts every one where a
+    // right-to-left reader expects it; egui itself draws each Arabic-script run's letters
+    // right to left, and left-to-right runs keep their own order.
+    let chars: Vec<char> = line.chars().collect();
+    let strong_ltr = |c: char| is_ltr(c) || c.is_ascii_digit();
     let mut runs: Vec<String> = Vec::new();
-    let mut ltr_open = false;
-    for w in line.split(' ') {
-        let ltr = !w.chars().any(is_rtl) && w.chars().any(|c| c.is_alphanumeric());
-        if ltr && ltr_open {
-            let last = runs.last_mut().unwrap();
-            last.push(' ');
-            last.push_str(w);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let start = i;
+        if is_rtl(c) {
+            while i < chars.len() && (is_rtl(chars[i]) || is_mark(chars[i])) {
+                i += 1;
+            }
+        } else if strong_ltr(c) {
+            // Extend to the last strong left-to-right character before the next right-to-left one.
+            let mut end = i + 1;
+            let mut j = i + 1;
+            while j < chars.len() && !is_rtl(chars[j]) {
+                if strong_ltr(chars[j]) || (is_mark(chars[j]) && end == j) {
+                    end = j + 1;
+                }
+                j += 1;
+            }
+            i = end;
         } else {
-            runs.push(w.to_string());
+            i += 1;
+            // Keep marks and emoji joiners with the character they belong to.
+            while i < chars.len() && (is_mark(chars[i]) || matches!(chars[i] as u32, 0x200D | 0xFE0E | 0xFE0F | 0x1F3FB..=0x1F3FF)) {
+                i += 1;
+                if chars[i - 1] == '\u{200D}' && i < chars.len() {
+                    i += 1;
+                }
+            }
         }
-        ltr_open = ltr;
+        let run: String = chars[start..i].iter().collect();
+        runs.push(if is_rtl(c) || strong_ltr(c) { run } else { run.chars().map(mirror).collect() });
     }
     runs.reverse();
-    runs.join(" ")
+    runs.concat()
+}
+
+/// Combining marks (accents, Arabic vowel signs).
+fn is_mark(c: char) -> bool {
+    matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED | 0x1AB0..=0x1AFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// Brackets swap sides in right-to-left text.
+fn mirror(c: char) -> char {
+    match c {
+        '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{', '<' => '>', '>' => '<', '«' => '»', '»' => '«',
+        _ => c,
+    }
 }
 
 #[cfg(test)]
@@ -95,8 +133,40 @@ mod tests {
     #[test]
     fn rtl_sentence_runs_reverse_but_latin_keeps_its_order() {
         assert_eq!(display("سڵاو Ali Hasan 12"), "Ali Hasan 12 سڵاو");
+        assert_eq!(display("سڵاو (Ali)"), "(Ali) سڵاو");
         assert_eq!(display("من خۆشم دەوێیت"), "دەوێیت خۆشم من");
         assert_eq!(display("Hello سڵاو"), "Hello سڵاو", "left-to-right text untouched");
         assert_eq!(display("سڵاو\nچۆنی"), "سڵاو\nچۆنی");
+    }
+
+    fn x_of(g: &[(char, f32)], c: char) -> f32 {
+        g.iter().find(|(ch, _)| *ch == c).unwrap_or_else(|| panic!("{c} not laid out: {g:?}")).1
+    }
+
+    #[test]
+    fn rtl_punctuation_ends_on_the_left() {
+        // "Game added!" in Kurdish: the "!" ends the sentence, so it sits left of every letter.
+        let g = xs(&display("یاریەکی نوێ زیادکرا!"));
+        let bang = x_of(&g, '!');
+        assert!(g.iter().filter(|(c, _)| is_rtl(*c)).all(|(_, x)| *x > bang), "{g:?}");
+    }
+
+    #[test]
+    fn rtl_leading_symbol_starts_on_the_right() {
+        // A leading "(1)" / emoji / bullet comes first, so it sits right of every letter.
+        let g = xs(&display("* سڵاو، چۆنی؟"));
+        let star = x_of(&g, '*');
+        assert!(g.iter().filter(|(c, _)| is_rtl(*c)).all(|(_, x)| *x < star), "{g:?}");
+        let q = x_of(&g, '؟');
+        assert!(g.iter().filter(|(c, _)| is_rtl(*c) && *c != '؟').all(|(_, x)| *x > q), "{g:?}");
+    }
+
+    #[test]
+    fn rtl_with_latin_and_punctuation() {
+        // "New Razer Gold game added!": Latin stays in order, inside the right-to-left sentence.
+        let g = xs(&display("یاریەکی نوێی Razer Gold زیادکرا!"));
+        assert!(x_of(&g, 'R') < x_of(&g, 'G'));
+        assert!(x_of(&g, '!') < x_of(&g, 'R'));
+        assert!(x_of(&g, 'ن') > x_of(&g, 'G'));
     }
 }

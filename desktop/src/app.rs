@@ -88,6 +88,23 @@ impl App {
             Some("settings") => Page::Settings,
             _ => Page::Home,
         };
+        #[cfg(debug_assertions)]
+        if std::env::args().any(|a| a == "--demo-alerts") {
+            // Sample notifications in Kurdish, Arabic and with emoji, to check how they render.
+            let mut st = hub.state.lock().unwrap();
+            let fp = hb_core::identity::Fingerprint([0; 32]);
+            for (i, (app, title, text)) in [
+                ("iFollow App", "🎮 یاریەکی نوێ زیادکرا!", "یاریەکی نوێی Razer Gold زیادکرا بۆ iFollow! ئێستا دەتوانیت بیکڕیت و خۆشی ببینیت 🎉✨"),
+                ("Instagram", "ρΔ͟ι", "Liked your message. ❤️👍🏻"),
+                ("WhatsApp", "محمد (العمل)", "مرحبا، كيف حالك؟ 😂🙏"),
+                ("Snapchat", "🐤", "sent you a Snap • 🔥"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                st.notes.push(crate::notes::Note { fp, phone: "Demo phone".into(), id: i.to_string(), app: app.into(), title: title.into(), text: text.into(), call: false, at: std::time::Instant::now() });
+            }
+        }
         let app = Self {
             hub,
             page,
@@ -465,9 +482,17 @@ impl App {
                             ui.label(RichText::new(&n.app).small().strong().color(col));
                             ui.label(RichText::new(format!("· {} · {}", n.phone, ago(n.at))).small().color(muted()));
                         });
-                        ui.label(RichText::new(&n.title).strong());
+                        let body = |ui: &mut egui::Ui, t: &str, rich: RichText| {
+                            // Right-to-left text lines up on the right of the card.
+                            if crate::text::reads_rtl(t) {
+                                ui.with_layout(Layout::top_down(Align::Max), |ui| ui.label(rich));
+                            } else {
+                                ui.label(rich);
+                            }
+                        };
+                        body(ui, &n.title, RichText::new(&n.title).strong());
                         if !n.text.is_empty() {
-                            ui.label(RichText::new(&n.text).color(theme::mix(muted(), text(), 0.5)));
+                            body(ui, &n.text, RichText::new(&n.text).color(theme::mix(muted(), text(), 0.5)));
                         }
                     });
                 });

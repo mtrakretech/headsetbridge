@@ -55,6 +55,11 @@ fn main() {
     if let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
         let _ = autostart::install_launcher(&dir, &exe);
     }
+    if let Some(icons) = autostart::icons_dir() {
+        for size in [64, 128, 256] {
+            let _ = autostart::install_icon(&icons, size, &theme::icon_rgba(size));
+        }
+    }
 
     let quitting = Arc::new(AtomicBool::new(false));
     let tray_ok = Arc::new(AtomicBool::new(false));

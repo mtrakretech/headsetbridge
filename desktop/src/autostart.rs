@@ -4,11 +4,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "headsetbridge.desktop";
+/// Named after the window's app id, so the taskbar and dock match the window to it and show its icon.
+const LAUNCHER: &str = "app.headsetbridge.desktop";
+const ICON: &str = "app.headsetbridge";
 
 pub fn entry(exe: &Path, minimized: bool) -> String {
     let args = if minimized { " --minimized" } else { "" };
     format!(
-        "[Desktop Entry]\nType=Application\nName=HeadsetBridge\nComment=Hear your phone in your PC headset\nExec=\"{}\"{args}\nIcon=audio-headphones\nTerminal=false\nCategories=AudioVideo;Audio;\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=HeadsetBridge\nComment=Hear your phone in your PC headset\nExec=\"{}\"{args}\nIcon={ICON}\nStartupWMClass={ICON}\nTerminal=false\nCategories=AudioVideo;Audio;\nX-GNOME-Autostart-enabled=true\n",
         exe.display()
     )
 }
@@ -42,13 +45,37 @@ pub fn set_enabled(dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
 
 /// Keeps an app-menu launcher pointing at the running binary (rewritten if it moved).
 pub fn install_launcher(dir: &Path, exe: &Path) -> io::Result<()> {
-    let path = dir.join(FILE);
+    let _ = std::fs::remove_file(dir.join(FILE));
+    let path = dir.join(LAUNCHER);
     let want = entry(exe, false);
     if std::fs::read_to_string(&path).ok().as_deref() == Some(want.as_str()) {
         return Ok(());
     }
     std::fs::create_dir_all(dir)?;
     std::fs::write(path, want)
+}
+
+/// `~/.local/share/icons`
+pub fn icons_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.data_dir().join("icons"))
+}
+
+/// Writes the app icon (square RGBA) as `hicolor/<size>x<size>/apps/app.headsetbridge.png`.
+pub fn install_icon(icons: &Path, size: u32, rgba: &[u8]) -> io::Result<()> {
+    let dir = icons.join(format!("hicolor/{size}x{size}/apps"));
+    std::fs::create_dir_all(&dir)?;
+    let mut buf = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut buf, size, size);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(rgba)).map_err(io::Error::other)?;
+    }
+    let path = dir.join(format!("{ICON}.png"));
+    if std::fs::read(&path).ok().as_deref() != Some(&buf[..]) {
+        std::fs::write(path, buf)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -74,7 +101,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         install_launcher(dir.path(), Path::new("/a/hb")).unwrap();
         install_launcher(dir.path(), Path::new("/b/hb")).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(LAUNCHER)).unwrap();
         assert!(text.contains("Exec=\"/b/hb\"") && !text.contains("--minimized"));
+    }
+
+    #[test]
+    fn launcher_matches_window_and_uses_own_icon() {
+        // The taskbar finds the icon through the launcher named after the window's app id.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), "old").unwrap();
+        install_launcher(dir.path(), Path::new("/a/hb")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(LAUNCHER)).unwrap();
+        assert!(text.contains("StartupWMClass=app.headsetbridge") && text.contains("Icon=app.headsetbridge"), "{text}");
+        assert!(!dir.path().join(FILE).exists(), "old launcher removed, no duplicate in the menu");
+    }
+
+    #[test]
+    fn icon_png_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        install_icon(dir.path(), 256, &vec![255; 256 * 256 * 4]).unwrap();
+        let png = std::fs::read(dir.path().join("hicolor/256x256/apps/app.headsetbridge.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
     }
 }
