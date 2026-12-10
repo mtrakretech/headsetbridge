@@ -29,49 +29,41 @@ jobs:
           export HB_VERSION="$(cat VERSION)" HB_BUILD="${{ github.run_number }}"
           cd ios && xcodegen generate
 
-      - name: Signing certificate and profiles
-        env:
-          P12: ${{ secrets.IOS_DIST_P12 }}
-          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
-          PROFILE_APP: ${{ secrets.IOS_PROFILE_APP }}
-          PROFILE_EXT: ${{ secrets.IOS_PROFILE_EXT }}
-        run: |
-          KC="$RUNNER_TEMP/hb.keychain-db"; KCP="$(uuidgen)"
-          security create-keychain -p "$KCP" "$KC"
-          security set-keychain-settings -lut 3600 "$KC"
-          security unlock-keychain -p "$KCP" "$KC"
-          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
-          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple: -k "$KCP" "$KC" >/dev/null
-          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/dist.p12"
-          D="$HOME/Library/MobileDevice/Provisioning Profiles"; mkdir -p "$D"
-          for p in "$PROFILE_APP" "$PROFILE_EXT"; do
-            f="$RUNNER_TEMP/p.mobileprovision"; printf '%s' "$p" | base64 --decode > "$f"
-            u=$(security cms -D -i "$f" | plutil -extract UUID raw -)
-            mv "$f" "$D/$u.mobileprovision"
-          done
-
-      - name: Archive and export
-        run: |
-          cd ios
-          xcodebuild archive -project HeadsetBridge.xcodeproj -scheme HeadsetBridge \
-            -destination generic/platform=iOS -archivePath build/HeadsetBridge.xcarchive
-          xcodebuild -exportArchive -archivePath build/HeadsetBridge.xcarchive \
-            -exportOptionsPlist ExportOptions.plist -exportPath build/export
-
-      - name: Upload to TestFlight
+      - name: App Store Connect key
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          if printf '%s' "$ASC_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          else
+            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$KEY"
+          fi
+          echo "ASC_KEY_PATH=$KEY" >> "$GITHUB_ENV"
+
+      - name: Archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
-          mkdir -p ~/.appstoreconnect/private_keys
-          printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
-          xcrun altool --upload-app -t ios -f ios/build/export/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          cd ios
+          xcodebuild archive -project HeadsetBridge.xcodeproj -scheme HeadsetBridge \
+            -destination generic/platform=iOS -archivePath build/HeadsetBridge.xcarchive \
+            -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
-      - name: Clean up
-        if: always()
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
-          rm -rf ~/.appstoreconnect/private_keys
-          security delete-keychain "$RUNNER_TEMP/hb.keychain-db" 2>/dev/null || true
+          cd ios
+          xcodebuild -exportArchive -archivePath build/HeadsetBridge.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Remove key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
