@@ -109,7 +109,8 @@ pub fn install(r: &Release) -> Result<(), String> {
 pub fn restart() -> ! {
     crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).spawn();
+        // The new copy waits for this one to let go of the UDP port and the instance lock.
+        let _ = std::process::Command::new(exe).arg("--after-update").spawn();
     }
     std::process::exit(0);
 }

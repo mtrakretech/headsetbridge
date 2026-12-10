@@ -215,7 +215,7 @@ impl HbSender {
         }
     }
 
-    /// Playback volume for this phone on the PC (0.0–1.5); kept across reconnects.
+    /// Playback volume for this phone on the PC (0.0–4.0); kept across reconnects.
     pub fn set_remote_volume(&self, volume: f32) {
         if let Some(s) = self.sup.lock().unwrap().as_ref() {
             s.set_remote_volume(volume);

@@ -486,6 +486,11 @@ async fn run(shared: Arc<Shared>, addr: SocketAddr, id: DeviceIdentity, name: St
                 shared.session.lock().unwrap().take();
                 shared.pc_audio.send_replace(false);
                 let _ = shared.inbox_tx.send(ControlMsg::PcStreamStop);
+                // The PC forgot this phone: stop instead of asking to pair again and again.
+                if matches!(map_closed(SessionError::Timeout, &conn), SessionError::Rejected) {
+                    shared.state.send_replace(ConnState::Rejected);
+                    return;
+                }
                 shared.state.send_replace(ConnState::Disconnected);
             }
             Err(SessionError::Rejected) => {

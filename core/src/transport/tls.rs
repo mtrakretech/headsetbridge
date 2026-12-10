@@ -36,6 +36,9 @@ fn provider() -> Arc<CryptoProvider> {
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_secs(2)));
+    // Phone and PC share a LAN: start from a LAN-like round trip instead of QUIC's 333 ms
+    // guess, so a lost packet early in a connection is noticed and re-sent sooner.
+    t.initial_rtt(Duration::from_millis(20));
     t.max_idle_timeout(Some(quinn::IdleTimeout::try_from(Duration::from_secs(8)).unwrap()));
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);

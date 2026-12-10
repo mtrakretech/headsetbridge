@@ -19,7 +19,7 @@ class AppSettings(context: Context) {
     /** Reconnect to the paired PC automatically (also after its address changes). */
     val autoConnect: StateFlow<Boolean> = _auto
     private val _volume = MutableStateFlow(prefs.getFloat(VOLUME, 1.0f))
-    /** This phone's playback volume on the PC (0.0–1.5). */
+    /** This phone's playback volume on the PC (0.0–4.0; above 1.0 is a boost). */
     val remoteVolume: StateFlow<Float> = _volume
     private val _muted = MutableStateFlow(prefs.getBoolean(MUTED, false))
     val remoteMuted: StateFlow<Boolean> = _muted

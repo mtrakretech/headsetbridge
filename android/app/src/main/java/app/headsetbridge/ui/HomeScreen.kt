@@ -199,7 +199,7 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                     Slider(
                         value = volume,
                         onValueChange = { CoreBridge.setRemoteVolume(it) },
-                        valueRange = 0f..1.5f,
+                        valueRange = 0f..4f,
                         enabled = !muted,
                         modifier = Modifier.weight(1f),
                         colors = SliderDefaults.colors(thumbColor = Hb.OnAccent, activeTrackColor = Hb.Accent1, inactiveTrackColor = Hb.Outline),

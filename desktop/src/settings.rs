@@ -11,7 +11,7 @@ pub const DEFAULT_PORT: u16 = 47820;
 #[serde(default)]
 pub struct Settings {
     pub port: u16,
-    /// Keyed by phone fingerprint hex; 0.0..=1.5.
+    /// Keyed by phone fingerprint hex; 0.0..=4.0 (hb_core::audio::MAX_VOLUME).
     pub volume_per_phone: HashMap<String, f32>,
     pub latency_mode: LatencyMode,
     /// Phones muted on this PC (fingerprint hex).
@@ -20,7 +20,10 @@ pub struct Settings {
     pub pause_pc_media: bool,
     /// Ask phones to pause their media while the PC's own media plays.
     pub pause_phone_when_pc_plays: bool,
-    /// Closing the window keeps HeadsetBridge running in the tray.
+    /// Closing the window keeps HeadsetBridge running in the tray. Off by default: the X quits.
+    /// Stored under a new name so the old `close_to_tray: true` saved by earlier versions
+    /// does not carry over.
+    #[serde(rename = "keep_running_on_close")]
     pub close_to_tray: bool,
     /// Announce this PC on the network so phones find it automatically.
     pub discoverable: bool,
@@ -36,7 +39,7 @@ pub struct Settings {
     pub look: crate::theme::Look,
     /// Loudness of the chime and call ring in the headset, 0.0..=1.0.
     pub alert_volume: f32,
-    /// Volume a newly paired phone starts at, 0.0..=1.5.
+    /// Volume a newly paired phone starts at, 0.0..=4.0 (hb_core::audio::MAX_VOLUME).
     pub default_volume: f32,
     /// Look for a new version on GitHub when the app starts.
     pub check_updates: bool,
@@ -51,7 +54,7 @@ impl Default for Settings {
             muted_phones: Vec::new(),
             pause_pc_media: true,
             pause_phone_when_pc_plays: true,
-            close_to_tray: true,
+            close_to_tray: false,
             discoverable: true,
             notify_desktop: true,
             notify_sound: true,
@@ -75,7 +78,11 @@ impl Settings {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+        // Write a temporary file and rename it over the old one, so a crash or power cut
+        // mid-write never leaves a half-written file (which would reset every setting).
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, path)
     }
 }
 
@@ -115,13 +122,26 @@ mod tests {
         std::fs::write(&path, br#"{"port":47820,"volume_per_phone":{},"latency_mode":"Low"}"#).unwrap();
         let s = Settings::load(&path);
         assert_eq!(s.latency_mode, LatencyMode::Low);
-        assert!(s.pause_pc_media && s.pause_phone_when_pc_plays && s.close_to_tray && s.discoverable);
+        assert!(s.pause_pc_media && s.pause_phone_when_pc_plays && s.discoverable);
+        assert!(!s.close_to_tray, "the X quits unless the user opts in");
         assert!(s.muted_phones.is_empty());
         assert!(s.notify_desktop && s.notify_sound && s.ring_on_calls && s.mute_pc_while_sending);
         assert_eq!(s.look.preset, "Midnight");
         assert_eq!(s.alert_volume, 0.7);
         assert_eq!(s.default_volume, 1.0);
         assert!(s.check_updates);
+    }
+
+    #[test]
+    fn old_close_to_tray_value_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, br#"{"close_to_tray":true}"#).unwrap();
+        assert!(!Settings::load(&path).close_to_tray, "earlier versions saved true for everyone");
+        let mut s = Settings::default();
+        s.close_to_tray = true;
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).close_to_tray, "an explicit opt-in is kept");
     }
 
     #[test]

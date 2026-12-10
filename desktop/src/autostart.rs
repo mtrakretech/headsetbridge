@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 const FILE: &str = "headsetbridge.desktop";
 /// Named after the window's app id, so the taskbar and dock match the window to it and show its icon.
 const LAUNCHER: &str = "app.headsetbridge.desktop";
-const ICON: &str = "app.headsetbridge";
+/// The window's app id, also used for the icon and the notification "desktop-entry" hint.
+pub const APP_ID: &str = "app.headsetbridge";
+const ICON: &str = APP_ID;
 
 pub fn entry(exe: &Path, minimized: bool) -> String {
     let args = if minimized { " --minimized" } else { "" };
@@ -41,6 +43,18 @@ pub fn set_enabled(dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
             _ => Ok(()),
         }
     }
+}
+
+/// If "start at login" is on, points it at the running binary again (it may have moved).
+pub fn refresh(dir: &Path, exe: &Path) -> io::Result<()> {
+    if !is_enabled(dir) {
+        return Ok(());
+    }
+    let want = entry(exe, true);
+    if std::fs::read_to_string(dir.join(FILE)).ok().as_deref() == Some(want.as_str()) {
+        return Ok(());
+    }
+    std::fs::write(dir.join(FILE), want)
 }
 
 /// Keeps an app-menu launcher pointing at the running binary (rewritten if it moved).
@@ -122,5 +136,16 @@ mod tests {
         install_icon(dir.path(), 256, &vec![255; 256 * 256 * 4]).unwrap();
         let png = std::fs::read(dir.path().join("hicolor/256x256/apps/app.headsetbridge.png")).unwrap();
         assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn refresh_follows_a_moved_binary_only_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        refresh(dir.path(), Path::new("/new/hb")).unwrap();
+        assert!(!is_enabled(dir.path()), "refresh never turns it on");
+        set_enabled(dir.path(), Path::new("/old/hb"), true).unwrap();
+        refresh(dir.path(), Path::new("/new/hb")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("Exec=\"/new/hb\" --minimized"), "{text}");
     }
 }

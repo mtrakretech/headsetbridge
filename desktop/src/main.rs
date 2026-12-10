@@ -11,6 +11,7 @@ mod pc_capture;
 mod player;
 mod receiver;
 mod settings;
+mod single;
 mod theme;
 mod text;
 mod tray;
@@ -25,6 +26,19 @@ fn main() {
     // Dev-only: trust every phone without asking (never in release builds).
     let auto_approve = cfg!(debug_assertions) && args.iter().any(|a| a == "--auto-approve");
     let minimized = args.iter().any(|a| a == "--minimized");
+    // One copy per user. After an update the new binary waits for the old one to exit.
+    let wait = if args.iter().any(|a| a == "--after-update") { std::time::Duration::from_secs(10) } else { std::time::Duration::ZERO };
+    let instance = match single::claim(&single::socket_path(), wait) {
+        Ok(single::Claim::First(l)) => Some(l),
+        Ok(single::Claim::AlreadyRunning) => {
+            eprintln!("HeadsetBridge is already running; showing its window.");
+            return;
+        }
+        Err(e) => {
+            eprintln!("single-instance check failed: {e}");
+            None
+        }
+    };
     let settings = settings::Settings::load(&settings::config_dir().join("settings.json"));
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
 
@@ -46,8 +60,11 @@ fn main() {
         settings.clone(),
         auto_approve,
         Arc::new(move || {
+            // Audio threads ask for redraws many times a second; skip them while minimized.
             if let Some(c) = repaint_ctx.get() {
-                c.request_repaint();
+                if !c.input(|i| i.viewport().minimized.unwrap_or(false)) {
+                    c.request_repaint();
+                }
             }
         }),
     );
@@ -55,10 +72,22 @@ fn main() {
     if let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
         let _ = autostart::install_launcher(&dir, &exe);
     }
+    if let (Some(dir), Ok(exe)) = (autostart::autostart_dir(), std::env::current_exe()) {
+        let _ = autostart::refresh(&dir, &exe);
+    }
     if let Some(icons) = autostart::icons_dir() {
         for size in [64, 128, 256] {
             let _ = autostart::install_icon(&icons, size, &theme::icon_rgba(size));
         }
+    }
+
+    if let Some(l) = instance {
+        let ctx = ctx_cell.clone();
+        single::listen(l, move || {
+            if let Some(c) = ctx.get() {
+                tray::show_window(c);
+            }
+        });
     }
 
     let quitting = Arc::new(AtomicBool::new(false));
@@ -84,6 +113,8 @@ fn main() {
         });
     }
 
+    // Kept to save the latest settings on exit (the hub writes them at most twice a second).
+    let hub_state = hub.state.clone();
     let icon = eframe::egui::IconData { rgba: theme::icon_rgba(128), width: 128, height: 128 };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -107,8 +138,17 @@ fn main() {
             Ok(Box::new(app::App::new(cc, hub, tray_ok, quitting)))
         }),
     );
-    pc_capture::recover_stale_mute(&settings::config_dir());
     if let Err(e) = result {
         eprintln!("window: {e}");
     }
+    // The window is gone: stop background work without waiting on it for long, put the PC's
+    // sound back if we muted it, and exit, so nothing keeps running after the X.
+    drop(_guard);
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    let last = hub_state.lock().map(|s| s.settings.clone());
+    if let Ok(s) = last {
+        let _ = s.save(&settings::config_dir().join("settings.json"));
+    }
+    pc_capture::recover_stale_mute(&settings::config_dir());
+    std::process::exit(0);
 }

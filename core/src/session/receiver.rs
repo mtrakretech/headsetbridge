@@ -42,7 +42,7 @@ pub enum ReceiverEvent {
     /// The stream `conn` of phone `fp` stopped or its connection closed.
     PhoneDisconnected { fp: Fingerprint, conn: u64 },
     Marker { fp: Fingerprint, capture_ts_us: u64, arrival_us: u64 },
-    /// The phone changed its playback volume on this PC (0.0–1.5).
+    /// The phone changed its playback volume on this PC (0.0–4.0).
     RemoteVolume { fp: Fingerprint, volume: f32 },
     /// The phone muted or unmuted itself on this PC.
     RemoteMute { fp: Fingerprint, muted: bool },
@@ -153,6 +153,16 @@ impl ReceiverServer {
         }
     }
 
+    /// Ends every live connection of `fp` as rejected (after "Forget"): the phone stops
+    /// streaming at once and does not reconnect by itself.
+    pub fn disconnect(&self, fp: Fingerprint) {
+        for o in self.inner.outbox.lock().unwrap().values() {
+            if o.fp == fp {
+                close(&o.conn, CLOSE_REJECTED, b"forgotten");
+            }
+        }
+    }
+
     pub fn reject(&self, fp: Fingerprint) {
         if let Some(p) = self.inner.pending.lock().unwrap().remove(&fp) {
             let _ = p.decide.send(false);
@@ -234,7 +244,7 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                     let _ = write_frame(&mut send, &ControlMsg::Pong { t_us }).await;
                 }
                 Some(ControlMsg::RemoteVolume { volume }) => {
-                    let volume = if volume.is_finite() { volume.clamp(0.0, 1.5) } else { 1.0 };
+                    let volume = crate::audio::Limiter::clamp_volume(volume);
                     let _ = inner.events.send(ReceiverEvent::RemoteVolume { fp, volume }).await;
                 }
                 Some(ControlMsg::RemoteMute { muted }) => {

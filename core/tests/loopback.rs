@@ -463,3 +463,25 @@ async fn progress_seek_and_pc_volume_both_ways() {
         e => panic!("unexpected {e:?}"),
     }
 }
+
+/// "Forget" on the PC drops the phone at once, and the phone stops instead of asking to pair again.
+#[tokio::test]
+async fn forgotten_phone_is_dropped_and_stops_retrying() {
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let fp = phone.fingerprint();
+    pc.trust.write().unwrap().add(fp, "phone".into());
+    let sup = SenderSupervisor::spawn(addr(&pc), phone, Some(pc.id.fingerprint()), "phone".into());
+    sup.start_stream(cfg());
+    assert!(wait_state(&sup, |s| matches!(s, ConnState::Connected { .. }), 6).await);
+    assert!(matches!(next_event(&mut pc).await, ReceiverEvent::PhoneConnected { .. }));
+
+    pc.trust.write().unwrap().remove(&fp);
+    pc.server.disconnect(fp);
+    assert!(wait_state(&sup, |s| matches!(s, ConnState::Rejected), 6).await, "phone sees it was dropped");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while let Ok(e) = pc.events.try_recv() {
+        assert!(!matches!(e, ReceiverEvent::PairingRequest { .. }), "no pairing prompt after forgetting");
+    }
+    sup.shutdown();
+}

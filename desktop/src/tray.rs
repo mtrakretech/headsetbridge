@@ -18,10 +18,7 @@ pub struct Tray {
 impl Tray {
     fn show_window(&self) {
         if let Some(c) = self.ctx.get() {
-            c.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            c.send_viewport_cmd(egui::ViewportCommand::Focus);
-            c.request_repaint();
+            show_window(c);
         }
     }
 
@@ -29,6 +26,14 @@ impl Tray {
         let st = self.state.lock().unwrap();
         !st.phones.is_empty() && st.phones.values().all(|p| p.muted)
     }
+}
+
+/// Brings the main window back (from the tray, or when the app is launched again).
+pub fn show_window(c: &egui::Context) {
+    c.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    c.send_viewport_cmd(egui::ViewportCommand::Focus);
+    c.request_repaint();
 }
 
 impl ksni::Tray for Tray {

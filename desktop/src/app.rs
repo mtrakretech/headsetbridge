@@ -268,7 +268,8 @@ impl eframe::App for App {
 
         // Keep meters and pulses moving while something is live.
         let live = snap.phones.iter().any(|(_, p)| p.streaming) || snap.phones.is_empty() || snap.ringing.is_some();
-        if live {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if live && !minimized {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
@@ -600,7 +601,7 @@ impl App {
                     self.send(HubCmd::SetMute(fp, !v.muted));
                 }
                 let mut vol = v.volume;
-                let r = ui.add_enabled(!v.muted, egui::Slider::new(&mut vol, 0.0..=1.5).show_value(false));
+                let r = ui.add_enabled(!v.muted, egui::Slider::new(&mut vol, 0.0..=hb_core::audio::MAX_VOLUME).show_value(false));
                 if r.changed() {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
@@ -745,7 +746,7 @@ impl App {
         });
 
         section(ui, "New phones", |ui| {
-            percent_slider(ui, &mut s.default_volume, 0.0..=1.5, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
+            percent_slider(ui, &mut s.default_volume, 0.0..=hb_core::audio::MAX_VOLUME, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
         });
 
         section(ui, "Startup", |ui| {
@@ -763,7 +764,7 @@ impl App {
                 ui,
                 &mut s.close_to_tray,
                 "Keep running when the window is closed",
-                if tray { "Closing minimizes; use the tray icon to show or quit." } else { "No tray available here: closing quits the app." },
+                if tray { "When on, the X minimizes and the tray icon shows or quits the app. When off, the X quits." } else { "No tray available here: closing quits the app." },
             );
         });
 

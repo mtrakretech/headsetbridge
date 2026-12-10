@@ -25,6 +25,8 @@ const RING_TARGET_MS: f32 = 10.0;
 const PLAYING_WINDOW: Duration = Duration::from_millis(700);
 const TICK: Duration = Duration::from_millis(2);
 const CLICK_THRESHOLD: i16 = 16384;
+/// How often changed settings are written to disk.
+const SAVE_EVERY: Duration = Duration::from_millis(500);
 
 pub fn jitter_bounds(mode: LatencyMode) -> (u32, u32) {
     match mode {
@@ -209,9 +211,23 @@ async fn run(
     let mut online: HashMap<Fingerprint, u64> = HashMap::new();
     let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
     let mut share = PcShare::default();
+    // Settings change many times a second while a slider is dragged: write them at most
+    // twice a second, not on every change.
+    let mut dirty = false;
+    let mut save_tick = tokio::time::interval(SAVE_EVERY);
+    save_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
+            _ = save_tick.tick() => {
+                if dirty {
+                    dirty = false;
+                    if let Err(e) = settings.save(&settings_path) {
+                        eprintln!("saving settings: {e}");
+                    }
+                }
+                continue;
+            }
             ev = events.recv() => {
                 let Some(ev) = ev else { break };
                 match ev {
@@ -272,11 +288,11 @@ async fn run(
                     }
                     ReceiverEvent::RemoteVolume { fp, volume } => {
                         set_volume(fp, Some(volume), None, &mut settings, &pipelines, &state);
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                     }
                     ReceiverEvent::RemoteMute { fp, muted } => {
                         set_volume(fp, None, Some(muted), &mut settings, &pipelines, &state);
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                     }
                     ReceiverEvent::PhoneOnline { fp, conn, name } => {
                         online.insert(fp, conn);
@@ -414,13 +430,15 @@ async fn run(
                     }
                     HubCmd::SetVolume(fp, v) => {
                         set_volume(fp, Some(v), None, &mut settings, &pipelines, &state);
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                     }
                     HubCmd::SetMute(fp, m) => {
                         set_volume(fp, None, Some(m), &mut settings, &pipelines, &state);
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                     }
                     HubCmd::Forget(fp) => {
+                        share.set(fp, false, &server, &dg_tx, &settings, &dir);
+                        server.disconnect(fp);
                         {
                             let mut t = trust.write().unwrap();
                             t.remove(&fp);
@@ -432,7 +450,7 @@ async fn run(
                         let hex = fp.to_hex();
                         settings.volume_per_phone.remove(&hex);
                         settings.muted_phones.retain(|h| *h != hex);
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                         let mut st = state.lock().unwrap();
                         st.phones.remove(&fp);
                         st.trusted = trusted_list(&trust);
@@ -441,7 +459,7 @@ async fn run(
                     HubCmd::Settings(new) => {
                         let pause_phone_changed = new.pause_phone_when_pc_plays != settings.pause_phone_when_pc_plays;
                         settings = new;
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                         state.lock().unwrap().settings = settings.clone();
                         apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
                         share.apply_mute(&settings, &dir);
@@ -500,7 +518,7 @@ async fn run(
                         for fp in fps {
                             set_volume(fp, None, Some(true), &mut settings, &pipelines, &state);
                         }
-                        let _ = settings.save(&settings_path);
+                        dirty = true;
                     }
                 }
                 repaint();
@@ -524,7 +542,7 @@ fn set_volume(
 ) {
     let hex = fp.to_hex();
     if let Some(v) = volume {
-        settings.volume_per_phone.insert(hex.clone(), v.clamp(0.0, 1.5));
+        settings.volume_per_phone.insert(hex.clone(), hb_core::audio::Limiter::clamp_volume(v));
     }
     if let Some(m) = muted {
         settings.muted_phones.retain(|h| *h != hex);
