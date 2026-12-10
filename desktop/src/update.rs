@@ -85,8 +85,23 @@ pub fn check() -> Result<Option<Release>, String> {
     Ok(is_newer(&r.version, CURRENT).then_some(r))
 }
 
-/// Downloads, verifies and replaces the running binary. Takes effect after a restart.
-pub fn install(r: &Release) -> Result<(), String> {
+/// How often a running app looks for a new release.
+pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Whether it is time to ask GitHub again: checking is on, nothing is in progress or
+/// already downloaded, and the last check is at least `CHECK_EVERY` ago (or never happened).
+pub fn should_check(enabled: bool, idle: bool, last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    enabled && idle && last.map_or(true, |t| now.saturating_duration_since(t) >= CHECK_EVERY)
+}
+
+/// Where a downloaded, verified update waits until the user restarts.
+fn staged_path() -> Result<std::path::PathBuf, String> {
+    Ok(std::env::current_exe().map_err(|e| e.to_string())?.with_extension("new"))
+}
+
+/// Downloads the release's binary and verifies it against SHA256SUMS. Nothing is replaced
+/// yet: the verified file waits next to the app until `apply_and_restart`.
+pub fn download(r: &Release) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let sums = String::from_utf8_lossy(&get(&r.sums_url, 64 * 1024)?).to_string();
     let want = sum_for(&sums, ASSET).ok_or("release has no checksum for the Linux build")?;
@@ -95,21 +110,27 @@ pub fn install(r: &Release) -> Result<(), String> {
     if got != want {
         return Err("download is damaged (checksum mismatch); nothing changed".into());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tmp = exe.with_extension("new");
-    std::fs::write(&tmp, &bin).map_err(|e| format!("cannot write next to {}: {e}", exe.display()))?;
+    let tmp = staged_path()?;
+    std::fs::write(&tmp, &bin).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    // Renaming over a running binary is fine on Linux: this process keeps the old file.
-    std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Swaps the verified download in and restarts into it. Only called on the user's click.
+pub fn apply_and_restart() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Renaming over a running binary is fine on Linux: this process keeps the old file.
+    std::fs::rename(staged_path()?, &exe).map_err(|e| format!("couldn't install the update: {e}"))?;
+    restart()
 }
 
 /// Starts the (new) binary and exits this one.
 pub fn restart() -> ! {
     crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).spawn();
+        // The new copy waits for this one to let go of the UDP port and the instance lock.
+        let _ = std::process::Command::new(exe).arg("--after-update").spawn();
     }
     std::process::exit(0);
 }
@@ -146,6 +167,16 @@ mod tests {
         let sums = "abc123  HeadsetBridge-0.3.1.apk\nDEF456 *hb-desktop-linux-x86_64\n";
         assert_eq!(sum_for(sums, "hb-desktop-linux-x86_64"), Some("def456".into()));
         assert_eq!(sum_for(sums, "missing"), None);
+    }
+
+    #[test]
+    fn checks_at_start_then_every_six_hours() {
+        let now = std::time::Instant::now();
+        assert!(should_check(true, true, None, now));
+        assert!(!should_check(false, true, None, now));
+        assert!(!should_check(true, false, None, now));
+        assert!(!should_check(true, true, Some(now), now));
+        assert!(should_check(true, true, Some(now), now + CHECK_EVERY));
     }
 
     #[test]

@@ -31,56 +31,118 @@ pub struct App {
     lan_ips: Vec<(String, String)>,
     autostart: bool,
     tray_ok: Arc<AtomicBool>,
-    quitting: Arc<AtomicBool>,
+    window: Arc<crate::window::Window>,
     forget_armed: Option<Fingerprint>,
     meters: HashMap<Fingerprint, f32>,
-    update: Arc<std::sync::Mutex<Upd>>,
+    update: UpdState,
 }
 
 /// Where the updater is, shown in Settings and the sidebar.
 #[derive(Clone)]
-enum Upd {
+pub enum Upd {
     Idle,
     Checking,
     UpToDate,
     Available(crate::update::Release),
-    Installing(String),
-    Installed(String),
+    Downloading(String),
+    /// Downloaded and verified; installs when the user clicks "Restart to update".
+    Ready(String),
     Failed(String),
 }
 
+pub type UpdState = Arc<std::sync::Mutex<Upd>>;
+
+pub fn new_update_state() -> UpdState {
+    Arc::new(std::sync::Mutex::new(Upd::Idle))
+}
+
+impl Upd {
+    /// Nothing in progress and nothing waiting: a new check may start.
+    fn idle(&self) -> bool {
+        matches!(self, Upd::Idle | Upd::UpToDate | Upd::Available(_) | Upd::Failed(_))
+    }
+}
+
+/// Checks GitHub (unless `install` names a release already found) and, when `download`
+/// is set, fetches and verifies the new version. Never installs: that needs a click.
+pub fn update_job(st: &std::sync::Mutex<Upd>, repaint: &dyn Fn(), cmds: &tokio::sync::mpsc::UnboundedSender<HubCmd>, install: Option<crate::update::Release>, download: bool) {
+    let set = |u: Upd| {
+        *st.lock().unwrap() = u;
+        repaint();
+    };
+    let r = match install {
+        Some(r) => r,
+        None => {
+            set(Upd::Checking);
+            match crate::update::check() {
+                Ok(Some(r)) => r,
+                Ok(None) => return set(Upd::UpToDate),
+                Err(e) => return set(Upd::Failed(format!("Couldn't check: {e}"))),
+            }
+        }
+    };
+    if !download {
+        return set(Upd::Available(r));
+    }
+    set(Upd::Downloading(r.version.clone()));
+    match crate::update::download(&r) {
+        Ok(()) => {
+            let _ = cmds.send(HubCmd::Notify {
+                key: "update".into(),
+                title: format!("HeadsetBridge {} is ready", r.version),
+                body: "Open HeadsetBridge and click \"Restart to update\".".into(),
+            });
+            set(Upd::Ready(r.version));
+        }
+        Err(e) => set(Upd::Failed(e)),
+    }
+}
+
+/// Looks for updates at start and every few hours while running, window open or not.
+pub fn start_update_timer(st: UpdState, window: Arc<crate::window::Window>, hub: Hub) {
+    std::thread::Builder::new()
+        .name("updates".into())
+        .spawn(move || {
+            let mut last: Option<std::time::Instant> = None;
+            loop {
+                let (on, auto) = {
+                    let s = &hub.state.lock().unwrap().settings;
+                    (s.check_updates, s.auto_download_updates)
+                };
+                let idle = st.lock().unwrap().idle();
+                let now = std::time::Instant::now();
+                if crate::update::should_check(on, idle, last, now) {
+                    last = Some(now);
+                    update_job(&st, &|| window.repaint(), &hub.cmds, None, auto);
+                    // Automatic checks stay quiet without internet; "Check now" still shows errors.
+                    let mut u = st.lock().unwrap();
+                    if matches!(*u, Upd::Failed(_)) {
+                        *u = Upd::Idle;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        })
+        .expect("spawn update thread");
+}
+
+/// Checks for, or downloads, an update on a background thread.
+pub fn run_update(st: &UpdState, window: &Arc<crate::window::Window>, hub: &Hub, install: Option<crate::update::Release>) {
+    let (st, window, hub) = (st.clone(), window.clone(), hub.clone());
+    let download = install.is_some() || hub.state.lock().unwrap().settings.auto_download_updates;
+    std::thread::spawn(move || update_job(&st, &|| window.repaint(), &hub.cmds, install, download));
+}
+
 impl App {
-    /// Checks for, or installs, an update on a background thread.
-    fn run_update(&self, ctx: &egui::Context, install: Option<crate::update::Release>) {
-        let st = self.update.clone();
-        let ctx = ctx.clone();
-        *st.lock().unwrap() = match &install {
-            Some(r) => Upd::Installing(r.version.clone()),
-            None => Upd::Checking,
-        };
-        std::thread::spawn(move || {
-            let next = match install {
-                None => match crate::update::check() {
-                    Ok(Some(r)) => Upd::Available(r),
-                    Ok(None) => Upd::UpToDate,
-                    Err(e) => Upd::Failed(format!("Couldn't check: {e}")),
-                },
-                Some(r) => match crate::update::install(&r) {
-                    Ok(()) => Upd::Installed(r.version),
-                    Err(e) => Upd::Failed(e),
-                },
-            };
-            *st.lock().unwrap() = next;
-            ctx.request_repaint();
-        });
+    fn run_update(&self, install: Option<crate::update::Release>) {
+        run_update(&self.update, &self.window, &self.hub, install);
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, hub: Hub, tray_ok: Arc<AtomicBool>, quitting: Arc<AtomicBool>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, hub: Hub, tray_ok: Arc<AtomicBool>, window: Arc<crate::window::Window>, update: UpdState) -> Self {
         // Kurdish, Arabic and Persian text from phones (notifications, callers, songs).
         cc.egui_ctx.set_fonts(crate::text::font_definitions());
         theme::apply(&cc.egui_ctx);
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
-        let check = hub.state.lock().unwrap().settings.check_updates;
         let page = match std::env::args().find_map(|a| a.strip_prefix("--page=").map(str::to_string)).as_deref() {
             Some("phones") => Page::Phones,
             Some("alerts") => Page::Alerts,
@@ -111,14 +173,11 @@ impl App {
             lan_ips: lan_ips(),
             autostart,
             tray_ok,
-            quitting,
+            window,
             forget_armed: None,
             meters: HashMap::new(),
-            update: Arc::new(std::sync::Mutex::new(Upd::Idle)),
+            update,
         };
-        if check {
-            app.run_update(&cc.egui_ctx, None);
-        }
         app
     }
 
@@ -155,12 +214,11 @@ impl eframe::App for App {
         let settings = self.hub.state.lock().unwrap().settings.clone();
         theme::set_look(&ctx, &settings.look);
         if ctx.input(|i| i.viewport().close_requested())
-            && settings.close_to_tray
-            && self.tray_ok.load(Ordering::Relaxed)
-            && !self.quitting.load(Ordering::Relaxed)
+            && crate::window::close_action(settings.close_to_tray, self.tray_ok.load(Ordering::Relaxed), self.window.quitting.load(Ordering::Relaxed))
+                == crate::window::CloseAction::HideToTray
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            // Let the window close; main keeps the app in the tray and can open it again.
+            self.window.hide();
         }
 
         let snap = {
@@ -268,7 +326,8 @@ impl eframe::App for App {
 
         // Keep meters and pulses moving while something is live.
         let live = snap.phones.iter().any(|(_, p)| p.streaming) || snap.phones.is_empty() || snap.ringing.is_some();
-        if live {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if live && !minimized {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
@@ -337,8 +396,10 @@ impl App {
                 (None, p) => (OK, format!("Ready · UDP {p}")),
             };
             status_line(ui, dot, &text);
-            if let Upd::Available(r) = &*self.update.lock().unwrap() {
-                status_line(ui, accent(), &format!("Update {} ready", r.version));
+            match &*self.update.lock().unwrap() {
+                Upd::Available(r) => status_line(ui, accent(), &format!("Update {} available", r.version)),
+                Upd::Ready(v) => status_line(ui, accent(), &format!("Update {v} ready · restart")),
+                _ => {}
             }
             if snap.discoverable {
                 status_line(ui, accent2(), "Visible to phones");
@@ -600,7 +661,7 @@ impl App {
                     self.send(HubCmd::SetMute(fp, !v.muted));
                 }
                 let mut vol = v.volume;
-                let r = ui.add_enabled(!v.muted, egui::Slider::new(&mut vol, 0.0..=1.5).show_value(false));
+                let r = ui.add_enabled(!v.muted, egui::Slider::new(&mut vol, 0.0..=hb_core::audio::MAX_VOLUME).show_value(false));
                 if r.changed() {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
@@ -745,7 +806,7 @@ impl App {
         });
 
         section(ui, "New phones", |ui| {
-            percent_slider(ui, &mut s.default_volume, 0.0..=1.5, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
+            percent_slider(ui, &mut s.default_volume, 0.0..=hb_core::audio::MAX_VOLUME, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
         });
 
         section(ui, "Startup", |ui| {
@@ -763,7 +824,7 @@ impl App {
                 ui,
                 &mut s.close_to_tray,
                 "Keep running when the window is closed",
-                if tray { "Closing minimizes; use the tray icon to show or quit." } else { "No tray available here: closing quits the app." },
+                if tray { "When on, the X hides HeadsetBridge to the tray (gone from the taskbar). Right-click the tray icon for all controls. When off, the X quits." } else { "No tray available here: closing quits the app." },
             );
         });
 
@@ -777,29 +838,31 @@ impl App {
                         Upd::Checking => ("Checking GitHub…".to_string(), muted()),
                         Upd::UpToDate => ("You have the latest version".to_string(), OK),
                         Upd::Available(r) => (format!("Version {} is available", r.version), accent()),
-                        Upd::Installing(v) => (format!("Downloading and checking {v}…"), muted()),
-                        Upd::Installed(v) => (format!("{v} installed. Restart to use it."), OK),
+                        Upd::Downloading(v) => (format!("Downloading and verifying {v}…"), muted()),
+                        Upd::Ready(v) => (format!("Version {v} is ready. Restart to update."), OK),
                         Upd::Failed(e) => (e.clone(), DANGER),
                     };
                     ui.label(RichText::new(line).small().color(col));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &upd {
                     Upd::Available(r) => {
-                        if ui.add(egui::Button::new(RichText::new("Install").color(on_accent())).fill(accent())).clicked() {
-                            self.run_update(ui.ctx(), Some(r.clone()));
+                        if ui.add(egui::Button::new(RichText::new("Download").color(on_accent())).fill(accent())).clicked() {
+                            self.run_update(Some(r.clone()));
                         }
                     }
-                    Upd::Installed(_) => {
-                        if ui.add(egui::Button::new(RichText::new("Restart now").color(on_accent())).fill(accent())).clicked() {
-                            crate::update::restart();
+                    Upd::Ready(_) => {
+                        if ui.add(egui::Button::new(RichText::new("Restart to update").color(on_accent())).fill(accent())).clicked() {
+                            if let Err(e) = crate::update::apply_and_restart() {
+                                *self.update.lock().unwrap() = Upd::Failed(e);
+                            }
                         }
                     }
-                    Upd::Checking | Upd::Installing(_) => {
+                    Upd::Checking | Upd::Downloading(_) => {
                         ui.spinner();
                     }
                     _ => {
                         if ui.button("Check now").clicked() {
-                            self.run_update(ui.ctx(), None);
+                            self.run_update(None);
                         }
                     }
                 });
@@ -809,7 +872,8 @@ impl App {
                     ui.label(RichText::new(r.notes.trim()).small().color(muted()));
                 }
             }
-            toggle_row(ui, &mut s.check_updates, "Check for updates at start", "Asks GitHub for the latest release. Nothing is installed without your click.");
+            toggle_row(ui, &mut s.check_updates, "Check for updates", "Asks GitHub for the latest release at start and every 6 hours.");
+            toggle_row(ui, &mut s.auto_download_updates, "Download updates automatically", "Gets and verifies a new version in the background. It installs only when you click \"Restart to update\".");
         });
 
         section(ui, "Network", |ui| {

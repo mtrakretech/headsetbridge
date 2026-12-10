@@ -11,13 +11,15 @@ mod pc_capture;
 mod player;
 mod receiver;
 mod settings;
+mod single;
 mod theme;
 mod text;
 mod tray;
 mod update;
+mod window;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -25,7 +27,21 @@ fn main() {
     // Dev-only: trust every phone without asking (never in release builds).
     let auto_approve = cfg!(debug_assertions) && args.iter().any(|a| a == "--auto-approve");
     let minimized = args.iter().any(|a| a == "--minimized");
+    // One copy per user. After an update the new binary waits for the old one to exit.
+    let wait = if args.iter().any(|a| a == "--after-update") { std::time::Duration::from_secs(10) } else { std::time::Duration::ZERO };
+    let instance = match single::claim(&single::socket_path(), wait) {
+        Ok(single::Claim::First(l)) => Some(l),
+        Ok(single::Claim::AlreadyRunning) => {
+            eprintln!("HeadsetBridge is already running; showing its window.");
+            return;
+        }
+        Err(e) => {
+            eprintln!("single-instance check failed: {e}");
+            None
+        }
+    };
     let settings = settings::Settings::load(&settings::config_dir().join("settings.json"));
+    let settings_close_to_tray = settings.close_to_tray;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
 
     if headless {
@@ -40,20 +56,22 @@ fn main() {
     }
 
     let _guard = rt.enter();
-    let ctx_cell: Arc<OnceLock<eframe::egui::Context>> = Arc::new(OnceLock::new());
-    let repaint_ctx = ctx_cell.clone();
+    let win = Arc::new(window::Window::default());
+    let repaint_win = win.clone();
     let hub = receiver::Hub::start(
         settings.clone(),
         auto_approve,
         Arc::new(move || {
-            if let Some(c) = repaint_ctx.get() {
-                c.request_repaint();
-            }
+            // Audio threads ask for redraws many times a second; skip them while minimized.
+            repaint_win.repaint();
         }),
     );
     // App-menu launcher pointing at this binary, so HeadsetBridge shows up in Activities.
     if let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
         let _ = autostart::install_launcher(&dir, &exe);
+    }
+    if let (Some(dir), Ok(exe)) = (autostart::autostart_dir(), std::env::current_exe()) {
+        let _ = autostart::refresh(&dir, &exe);
     }
     if let Some(icons) = autostart::icons_dir() {
         for size in [64, 128, 256] {
@@ -61,10 +79,16 @@ fn main() {
         }
     }
 
-    let quitting = Arc::new(AtomicBool::new(false));
+    if let Some(l) = instance {
+        let w = win.clone();
+        single::listen(l, move || w.show());
+    }
+
+    let update = app::new_update_state();
+    app::start_update_timer(update.clone(), win.clone(), hub.clone());
     let tray_ok = Arc::new(AtomicBool::new(false));
     {
-        let tray = tray::Tray { state: hub.state.clone(), cmds: hub.cmds.clone(), ctx: ctx_cell.clone(), quitting: quitting.clone() };
+        let tray = tray::Tray { hub: hub.clone(), window: win.clone(), update: update.clone() };
         let ok = tray_ok.clone();
         rt.spawn(async move {
             use ksni::TrayMethods;
@@ -84,6 +108,8 @@ fn main() {
         });
     }
 
+    // Kept to save the latest settings on exit (the hub writes them at most twice a second).
+    let hub_state = hub.state.clone();
     let icon = eframe::egui::IconData { rgba: theme::icon_rgba(128), width: 128, height: 128 };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -96,19 +122,54 @@ fn main() {
             .with_icon(icon),
         ..Default::default()
     };
-    let result = eframe::run_native(
-        "HeadsetBridge",
-        options,
-        Box::new(move |cc| {
-            let _ = ctx_cell.set(cc.egui_ctx.clone());
-            if minimized {
-                cc.egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(true));
-            }
-            Ok(Box::new(app::App::new(cc, hub, tray_ok, quitting)))
-        }),
-    );
-    pc_capture::recover_stale_mute(&settings::config_dir());
-    if let Err(e) = result {
-        eprintln!("window: {e}");
+    // Opens the window; when it was closed into the tray, waits until the tray (or a second
+    // launch) asks for it and opens a fresh one. Anything else ends the app.
+    // Started at login with "keep running" on: stay in the tray, no window, once the tray is up.
+    if minimized && settings_close_to_tray {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !tray_ok.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if tray_ok.load(Ordering::Relaxed) {
+            win.hide();
+        }
     }
+    let mut first = true;
+    loop {
+        if first && win.is_hidden() && !win.wait_for_show() {
+            break;
+        }
+        let (hub, tray_ok, w, update) = (hub.clone(), tray_ok.clone(), win.clone(), update.clone());
+        let start_min = first && minimized;
+        let result = eframe::run_native(
+            "HeadsetBridge",
+            options.clone(),
+            Box::new(move |cc| {
+                w.attach(cc.egui_ctx.clone());
+                if start_min {
+                    cc.egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(true));
+                }
+                Ok(Box::new(app::App::new(cc, hub, tray_ok, w, update)))
+            }),
+        );
+        win.detach();
+        first = false;
+        if let Err(e) = result {
+            eprintln!("window: {e}");
+            break;
+        }
+        if !win.is_hidden() || !win.wait_for_show() {
+            break;
+        }
+    }
+    // The window is gone: stop background work without waiting on it for long, put the PC's
+    // sound back if we muted it, and exit, so nothing keeps running after the X.
+    drop(_guard);
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    let last = hub_state.lock().map(|s| s.settings.clone());
+    if let Ok(s) = last {
+        let _ = s.save(&settings::config_dir().join("settings.json"));
+    }
+    pc_capture::recover_stale_mute(&settings::config_dir());
+    std::process::exit(0);
 }

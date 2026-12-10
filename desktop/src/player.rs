@@ -71,7 +71,7 @@ impl PwPlayer {
     }
 
     pub fn set_volume(&self, v: f32) {
-        self.volume.store(v.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+        self.volume.store(hb_core::audio::Limiter::clamp_volume(v).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -122,6 +122,9 @@ fn run_loop(
     .map_err(|e| e.to_string())?;
 
     let stride = channels * std::mem::size_of::<i16>();
+    // Volume above 100% goes through a limiter so a boost gets louder without crackling.
+    let mut limiter = hb_core::audio::Limiter::new(rate, channels);
+    let mut scratch: Vec<i16> = Vec::with_capacity(8192);
     let _listener = stream
         .add_local_listener_with_user_data(())
         .process(move |stream, _| {
@@ -136,11 +139,14 @@ fn run_loop(
                     n_frames = n_frames.min(requested);
                 }
                 let gain = f32::from_bits(volume.load(Ordering::Relaxed));
-                for out in slice[..n_frames * stride].chunks_exact_mut(2) {
-                    // Underrun → silence, never a repeat of stale audio.
-                    let s = consumer.pop().unwrap_or(0);
-                    let v = if gain == 1.0 { s } else { (s as f32 * gain).clamp(-32768.0, 32767.0) as i16 };
-                    out.copy_from_slice(&v.to_le_bytes());
+                scratch.clear();
+                // Underrun → silence, never a repeat of stale audio.
+                scratch.extend((0..n_frames * channels).map(|_| consumer.pop().unwrap_or(0)));
+                if gain != 1.0 {
+                    limiter.process(&mut scratch, gain);
+                }
+                for (out, s) in slice[..n_frames * stride].chunks_exact_mut(2).zip(&scratch) {
+                    out.copy_from_slice(&s.to_le_bytes());
                 }
             }
             let chunk = data.chunk_mut();

@@ -86,6 +86,8 @@ object CoreBridge {
         store = PairedPcStore(appContext)
         settings = AppSettings(appContext)
         discovery = Discovery(appContext)
+        // Work on Wi-Fi without internet: keep our sockets on the local network.
+        runCatching { LocalNetwork(appContext) { discovery.refresh() }.start() }
         deviceName = Settings.Global.getString(appContext.contentResolver, "device_name")?.takeIf { it.isNotBlank() }
             ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
         PrivacyGuard(appContext).recoverIfStale()

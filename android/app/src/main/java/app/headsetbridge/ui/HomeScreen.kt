@@ -95,6 +95,7 @@ import app.headsetbridge.core.CoreBridge
 import app.headsetbridge.core.FoundPc
 import app.headsetbridge.core.PairedPcStore
 import app.headsetbridge.core.Perms
+import app.headsetbridge.core.checklist
 import kotlinx.coroutines.delay
 import uniffi.hb_core_ffi.ConnState
 import uniffi.hb_core_ffi.LatencyMode
@@ -199,7 +200,7 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                     Slider(
                         value = volume,
                         onValueChange = { CoreBridge.setRemoteVolume(it) },
-                        valueRange = 0f..1.5f,
+                        valueRange = 0f..4f,
                         enabled = !muted,
                         modifier = Modifier.weight(1f),
                         colors = SliderDefaults.colors(thumbColor = Hb.OnAccent, activeTrackColor = Hb.Accent1, inactiveTrackColor = Hb.Outline),
@@ -296,15 +297,16 @@ private fun SettingsTab() {
     val listenerOk = remember(resumes) { Perms.notificationAccess(ctx) }
     val dndOk = remember(resumes) { Perms.dndAccess(ctx) }
 
+    PermissionsSection(resumes)
+
     UpdatesSection()
 
     Section("Silence the phone") {
         ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }
         ToggleRow(
-            "Silence everything",
-            "Also mutes notification, ringtone and system sounds on the phone. Your PC plays a chime or ring in the headset instead. Alarms always ring.",
+            "Notification sounds on PC",
+            "While streaming, notification, ringtone and system sounds stay off on the phone and your PC plays a chime or ring in the headset instead. Alarms always ring.",
             silenceAll,
-            enabled = privacy,
         ) { s.setSilenceAll(it) }
         val stuck by CoreBridge.silenceStuck.collectAsStateWithLifecycle()
         if (silenceAll && (!dndOk || stuck)) {
@@ -367,6 +369,27 @@ private fun SettingsTab() {
         color = Hb.Muted,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
     )
+}
+
+/** Every permission the app uses, with its state and a button to grant it. */
+@Composable
+private fun PermissionsSection(resumes: Int) {
+    val ctx = LocalContext.current
+    val items = remember(resumes) { Perms.checklist(ctx) }
+    val missing = items.count { !it.granted }
+    Section(if (missing == 0) "Permissions · all set" else "Permissions · $missing to allow") {
+        for (p in items) {
+            if (p.granted) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(p.title, color = Hb.Ok, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                PermissionRow(p.title, p.why) { p.grant(ctx) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -545,6 +568,16 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
                 Button(onClick = { CoreBridge.connect(host, port.toIntOrNull() ?: PairedPcStore.DEFAULT_PORT) }, enabled = host.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text("Connect")
                 }
+                val mine = remember { app.headsetbridge.core.LocalNetwork.addresses() }
+                if (mine.isNotEmpty()) {
+                    Text("This phone: " + mine.joinToString(" · ") { "${it.first} ${it.second}" }, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+                }
+                Text(
+                    "No internet needed. Without a router: turn on this phone's Hotspot, USB tethering or Bluetooth tethering " +
+                        "(Settings → Hotspot), join it from the PC (for Bluetooth: pair the phone and connect to \"Network access point\"), " +
+                        "then enter the PC's address shown in the PC app. Bluetooth works but adds delay; choose Stable on the PC.",
+                    style = MaterialTheme.typography.bodySmall, color = Hb.Muted,
+                )
             }
         }
     }
@@ -683,7 +716,8 @@ private fun UpdatesSection() {
     val ctx = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val st by app.headsetbridge.core.Updater.state.collectAsStateWithLifecycle()
-    val auto by CoreBridge.settings.checkUpdates.collectAsStateWithLifecycle()
+    val check by CoreBridge.settings.checkUpdates.collectAsStateWithLifecycle()
+    val autoDl by CoreBridge.settings.autoDownloadUpdates.collectAsStateWithLifecycle()
     Section("Updates") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -693,24 +727,64 @@ private fun UpdatesSection() {
                     app.headsetbridge.core.Updater.State.Checking -> "Checking GitHub…" to Hb.Muted
                     app.headsetbridge.core.Updater.State.UpToDate -> "You have the latest version" to Hb.Ok
                     is app.headsetbridge.core.Updater.State.Available -> "Version ${s.r.version} is available" to Hb.Accent1
-                    is app.headsetbridge.core.Updater.State.Downloading -> "Downloading and checking ${s.version}…" to Hb.Muted
+                    is app.headsetbridge.core.Updater.State.Downloading -> "Downloading and verifying ${s.version}…" to Hb.Muted
+                    is app.headsetbridge.core.Updater.State.Ready -> "Version ${s.r.version} is ready to install" to Hb.Ok
                     is app.headsetbridge.core.Updater.State.Failed -> s.message to Hb.Danger
                 }
                 Text(line, style = MaterialTheme.typography.bodySmall, color = col)
             }
             when (val s = st) {
                 is app.headsetbridge.core.Updater.State.Available ->
-                    androidx.compose.material3.Button(onClick = { scope.launch { app.headsetbridge.core.Updater.install(ctx, s.r) } }) { Text("Install") }
+                    androidx.compose.material3.Button(onClick = { scope.launch { app.headsetbridge.core.Updater.download(ctx, s.r) } }) { Text("Download") }
+                is app.headsetbridge.core.Updater.State.Ready ->
+                    androidx.compose.material3.Button(onClick = { app.headsetbridge.core.Updater.install(ctx, s.file) }) { Text("Install") }
                 app.headsetbridge.core.Updater.State.Checking, is app.headsetbridge.core.Updater.State.Downloading ->
                     androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 else -> FilledTonalButton(onClick = { scope.launch { app.headsetbridge.core.Updater.check() } }) { Text("Check now") }
             }
         }
-        (st as? app.headsetbridge.core.Updater.State.Available)?.r?.notes?.takeIf { it.isNotBlank() }?.let {
-            Text(it.trim(), style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        if (st is app.headsetbridge.core.Updater.State.Ready && !app.headsetbridge.core.Updater.canInstall(ctx)) {
+            Text(
+                "To install, Android needs \"Install unknown apps\" turned on for HeadsetBridge (one time).",
+                style = MaterialTheme.typography.bodySmall, color = Hb.Muted,
+            )
+            FilledTonalButton(onClick = { app.headsetbridge.core.Updater.openInstallPermission(ctx) }) { Text("Allow installing updates") }
         }
-        ToggleRow("Check for updates when the app opens", "Asks GitHub for the latest release. Android asks you before anything installs.", auto) {
+        val notes = when (val s = st) {
+            is app.headsetbridge.core.Updater.State.Available -> s.r.notes
+            is app.headsetbridge.core.Updater.State.Ready -> s.r.notes
+            else -> ""
+        }
+        if (notes.isNotBlank()) {
+            Text(notes.trim(), style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        }
+        ToggleRow("Check for updates", "Asks GitHub for the latest release when the app opens and every 6 hours.", check) {
             CoreBridge.settings.setCheckUpdates(it)
         }
+        ToggleRow("Download updates automatically", "Gets and verifies a new version in the background. Android asks you before it installs.", autoDl) {
+            CoreBridge.settings.setAutoDownloadUpdates(it)
+        }
     }
+}
+
+/** Pops up once when a downloaded update is ready, so the user can install it right away. */
+@Composable
+fun UpdateReadyPrompt() {
+    val ctx = LocalContext.current
+    val st by app.headsetbridge.core.Updater.state.collectAsStateWithLifecycle()
+    val ready = st as? app.headsetbridge.core.Updater.State.Ready ?: return
+    var dismissed by androidx.compose.runtime.saveable.rememberSaveable(ready.r.version) { androidx.compose.runtime.mutableStateOf(false) }
+    if (dismissed) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { dismissed = true },
+        title = { Text("Update ready") },
+        text = { Text("HeadsetBridge ${ready.r.version} is downloaded and verified. Install it now?") },
+        confirmButton = {
+            androidx.compose.material3.Button(onClick = {
+                dismissed = true
+                app.headsetbridge.core.Updater.install(ctx, ready.file)
+            }) { Text(if (app.headsetbridge.core.Updater.canInstall(ctx)) "Install" else "Allow and install") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("Later") } },
+    )
 }

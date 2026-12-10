@@ -19,7 +19,7 @@ class AppSettings(context: Context) {
     /** Reconnect to the paired PC automatically (also after its address changes). */
     val autoConnect: StateFlow<Boolean> = _auto
     private val _volume = MutableStateFlow(prefs.getFloat(VOLUME, 1.0f))
-    /** This phone's playback volume on the PC (0.0–1.5). */
+    /** This phone's playback volume on the PC (0.0–4.0; above 1.0 is a boost). */
     val remoteVolume: StateFlow<Float> = _volume
     private val _muted = MutableStateFlow(prefs.getBoolean(MUTED, false))
     val remoteMuted: StateFlow<Boolean> = _muted
@@ -30,7 +30,7 @@ class AppSettings(context: Context) {
     private val _forward = MutableStateFlow(prefs.getBoolean(FORWARD, true))
     /** Send phone notifications and incoming calls to the PC. */
     val forwardNotifications: StateFlow<Boolean> = _forward
-    private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, false))
+    private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, true))
     /** While streaming, also silence notification, ringtone and system sounds on the phone. */
     val silenceAll: StateFlow<Boolean> = _silenceAll
     private val _pcAudio = MutableStateFlow(prefs.getBoolean(PC_AUDIO, false))
@@ -53,12 +53,17 @@ class AppSettings(context: Context) {
     /** Look for a new version on GitHub when the app opens. */
     val checkUpdates: StateFlow<Boolean> = _checkUpdates
     fun setCheckUpdates(v: Boolean) { _checkUpdates.value = v; prefs.edit().putBoolean(CHECK_UPDATES, v).apply() }
+    private val _autoDownload = MutableStateFlow(prefs.getBoolean(AUTO_DOWNLOAD, true))
+    /** Download a new version in the background as soon as it is found (installs only on tap). */
+    val autoDownloadUpdates: StateFlow<Boolean> = _autoDownload
+    fun setAutoDownloadUpdates(v: Boolean) { _autoDownload.value = v; prefs.edit().putBoolean(AUTO_DOWNLOAD, v).apply() }
 
     fun setLook(v: Look) { _look.value = v; prefs.edit().putString(LOOK, v.toJson()).apply() }
 
     private companion object {
         const val PRIVACY = "privacy_mode"
         const val CHECK_UPDATES = "check_updates"
+        const val AUTO_DOWNLOAD = "auto_download_updates"
         const val PAUSE = "pause_when_pc_plays"
         const val AUTO = "auto_connect"
         const val VOLUME = "remote_volume"

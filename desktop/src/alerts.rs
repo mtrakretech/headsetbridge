@@ -207,7 +207,8 @@ impl Notifier {
         let replaces = self.ids.borrow().get(key).copied().unwrap_or(0);
         let mut hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
         hints.insert("urgency", zbus::zvariant::Value::U8(if urgent { 2 } else { 1 }));
-        hints.insert("desktop-entry", zbus::zvariant::Value::from("headsetbridge"));
+        // Must match the launcher (app.headsetbridge.desktop) so the desktop shows our name and icon.
+        hints.insert("desktop-entry", zbus::zvariant::Value::from(crate::autostart::APP_ID));
         let actions: Vec<&str> = Vec::new();
         let timeout: i32 = if urgent { 0 } else { -1 };
         let reply = c.call_method(

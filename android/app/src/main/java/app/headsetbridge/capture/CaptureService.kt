@@ -126,7 +126,8 @@ class CaptureService : Service() {
     private fun applyPrivacy() {
         val s = CoreBridge.settings
         val on = s.privacyMode.value
-        val stuck = privacy.apply(music = on && !CoreBridge.pcStream.value, others = on && s.silenceAll.value)
+        // Notification sounds: the phone stays quiet and the PC chimes/rings in the headset.
+        val stuck = privacy.apply(music = on && !CoreBridge.pcStream.value, others = s.silenceAll.value)
         CoreBridge.reportSilenceStuck(stuck.any { it != android.media.AudioManager.STREAM_MUSIC })
     }
 
@@ -222,6 +223,7 @@ class CaptureService : Service() {
         val text = when {
             CoreBridge.pcStream.value -> "Playing your PC's sound here"
             s.privacyMode.value && s.silenceAll.value -> "Phone fully silent · media, alerts and calls go to the PC"
+            s.silenceAll.value -> "Notification sounds play on the PC"
             s.privacyMode.value -> "Phone speaker silent · sound goes to the PC"
             else -> "Sound plays on the phone and the PC"
         }

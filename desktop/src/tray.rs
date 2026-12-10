@@ -1,33 +1,74 @@
-//! System tray (StatusNotifierItem): show window, mute all phones, quit.
+//! System tray (StatusNotifierItem). Left-click opens the window; right-click has every
+//! everyday control, so the app can live in the tray with no window or taskbar entry.
 //! On GNOME this needs the AppIndicator extension (Ubuntu ships it); without a tray host
 //! `spawn` fails and closing the window quits the app as usual.
 
-use crate::receiver::{HubCmd, HubState};
-use eframe::egui;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::mpsc;
+use crate::app::{Upd, UpdState};
+use crate::receiver::{Hub, HubCmd};
+use crate::window::Window;
+use hb_core::identity::Fingerprint;
+use std::sync::Arc;
 
 pub struct Tray {
-    pub state: Arc<Mutex<HubState>>,
-    pub cmds: mpsc::UnboundedSender<HubCmd>,
-    pub ctx: Arc<OnceLock<egui::Context>>,
-    pub quitting: Arc<AtomicBool>,
+    pub hub: Hub,
+    pub window: Arc<Window>,
+    pub update: UpdState,
+}
+
+/// Volume choices in the tray, as fractions (1.0 = 100%).
+pub const VOLUME_PRESETS: [f32; 6] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+
+/// The preset closest to `v`, so the menu always shows one as selected.
+pub fn nearest_preset(v: f32) -> usize {
+    VOLUME_PRESETS
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs()))
+        .map(|(i, _)| i)
+        .unwrap_or(1)
 }
 
 impl Tray {
-    fn show_window(&self) {
-        if let Some(c) = self.ctx.get() {
-            c.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            c.send_viewport_cmd(egui::ViewportCommand::Focus);
-            c.request_repaint();
-        }
+    fn all_muted(&self) -> bool {
+        let st = self.hub.state.lock().unwrap();
+        !st.phones.is_empty() && st.phones.values().all(|p| p.muted)
     }
 
-    fn all_muted(&self) -> bool {
-        let st = self.state.lock().unwrap();
-        !st.phones.is_empty() && st.phones.values().all(|p| p.muted)
+    fn send(&self, c: HubCmd) {
+        let _ = self.hub.cmds.send(c);
+    }
+
+    /// Change one setting and save it.
+    fn set(&self, f: impl FnOnce(&mut crate::settings::Settings)) {
+        let mut s = self.hub.state.lock().unwrap().settings.clone();
+        f(&mut s);
+        self.send(HubCmd::Settings(s));
+    }
+
+    fn phone_menu(&self, fp: Fingerprint, name: &str, muted: bool, sharing: bool, volume: f32) -> ksni::MenuItem<Self> {
+        use ksni::menu::*;
+        let presets = RadioGroup {
+            selected: nearest_preset(volume),
+            select: Box::new(move |t: &mut Self, i| t.send(HubCmd::SetVolume(fp, VOLUME_PRESETS[i]))),
+            options: VOLUME_PRESETS.iter().map(|v| RadioItem { label: format!("Volume {}%", (v * 100.0).round()), ..Default::default() }).collect(),
+        };
+        SubMenu {
+            label: name.to_string(),
+            submenu: vec![
+                CheckmarkItem { label: "Mute".into(), checked: muted, activate: Box::new(move |t: &mut Self| t.send(HubCmd::SetMute(fp, !muted))), ..Default::default() }.into(),
+                CheckmarkItem {
+                    label: "Send PC sound to this phone".into(),
+                    checked: sharing,
+                    activate: Box::new(move |t: &mut Self| t.send(HubCmd::PcToPhone(fp, !sharing))),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                presets.into(),
+            ],
+            ..Default::default()
+        }
+        .into()
     }
 }
 
@@ -46,7 +87,7 @@ impl ksni::Tray for Tray {
         vec![ksni::Icon { width: size, height: size, data }]
     }
     fn tool_tip(&self) -> ksni::ToolTip {
-        let st = self.state.lock().unwrap();
+        let st = self.hub.state.lock().unwrap();
         let playing = st.phones.values().filter(|p| p.playing()).count();
         let text = match playing {
             0 => "Waiting for phone audio".to_string(),
@@ -56,41 +97,104 @@ impl ksni::Tray for Tray {
         ksni::ToolTip { title: "HeadsetBridge".into(), description: text, ..Default::default() }
     }
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.show_window();
+        self.window.show();
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
-        vec![
-            StandardItem { label: "Show HeadsetBridge".into(), activate: Box::new(|t: &mut Self| t.show_window()), ..Default::default() }.into(),
+        let (phones, settings) = {
+            let st = self.hub.state.lock().unwrap();
+            let mut p: Vec<_> = st.phones.iter().filter(|(_, v)| v.online).map(|(fp, v)| (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume)).collect();
+            p.sort_by(|a, b| a.1.cmp(&b.1));
+            (p, st.settings.clone())
+        };
+        let mut m: Vec<MenuItem<Self>> = vec![
+            StandardItem { label: "Open HeadsetBridge".into(), activate: Box::new(|t: &mut Self| t.window.show()), ..Default::default() }.into(),
+            MenuItem::Separator,
+        ];
+        if phones.is_empty() {
+            m.push(StandardItem { label: "No phones connected".into(), enabled: false, ..Default::default() }.into());
+        }
+        for (fp, name, muted, sharing, vol) in phones {
+            m.push(self.phone_menu(fp, &name, muted, sharing, vol));
+        }
+        m.push(MenuItem::Separator);
+        m.push(
             CheckmarkItem {
                 label: "Mute all phones".into(),
                 checked: self.all_muted(),
                 activate: Box::new(|t: &mut Self| {
                     let mute = !t.all_muted();
-                    let fps: Vec<_> = t.state.lock().unwrap().phones.keys().copied().collect();
+                    let fps: Vec<_> = t.hub.state.lock().unwrap().phones.keys().copied().collect();
                     for fp in fps {
-                        let _ = t.cmds.send(HubCmd::SetMute(fp, mute));
+                        t.send(HubCmd::SetMute(fp, mute));
                     }
                 }),
                 ..Default::default()
             }
             .into(),
-            StandardItem {
-                label: "Stop everything".into(),
+        );
+        m.push(StandardItem { label: "Stop everything".into(), activate: Box::new(|t: &mut Self| t.send(HubCmd::StopAll)), ..Default::default() }.into());
+        m.push(MenuItem::Separator);
+        m.push(
+            CheckmarkItem {
+                label: "Visible to phones".into(),
+                checked: settings.discoverable,
+                activate: Box::new(move |t: &mut Self| t.set(|s| s.discoverable = !s.discoverable)),
+                ..Default::default()
+            }
+            .into(),
+        );
+        m.push(
+            CheckmarkItem {
+                label: "Notification sound".into(),
+                checked: settings.notify_sound,
+                activate: Box::new(move |t: &mut Self| t.set(|s| s.notify_sound = !s.notify_sound)),
+                ..Default::default()
+            }
+            .into(),
+        );
+        m.push(
+            CheckmarkItem {
+                label: "Show phone notifications".into(),
+                checked: settings.notify_desktop,
+                activate: Box::new(move |t: &mut Self| t.set(|s| s.notify_desktop = !s.notify_desktop)),
+                ..Default::default()
+            }
+            .into(),
+        );
+        m.push(MenuItem::Separator);
+        let upd = self.update.lock().unwrap().clone();
+        m.push(match upd {
+            Upd::Ready(v) => StandardItem {
+                label: format!("Restart to update to {v}"),
                 activate: Box::new(|t: &mut Self| {
-                    let _ = t.cmds.send(HubCmd::StopAll);
+                    if let Err(e) = crate::update::apply_and_restart() {
+                        *t.update.lock().unwrap() = Upd::Failed(e);
+                    }
                 }),
                 ..Default::default()
             }
             .into(),
-            MenuItem::Separator,
+            Upd::Available(r) => StandardItem {
+                label: format!("Download update {}", r.version),
+                activate: Box::new(move |t: &mut Self| crate::app::run_update(&t.update, &t.window, &t.hub, Some(r.clone()))),
+                ..Default::default()
+            }
+            .into(),
+            Upd::Checking | Upd::Downloading(_) => StandardItem { label: "Updating…".into(), enabled: false, ..Default::default() }.into(),
+            _ => StandardItem {
+                label: "Check for updates".into(),
+                activate: Box::new(|t: &mut Self| crate::app::run_update(&t.update, &t.window, &t.hub, None)),
+                ..Default::default()
+            }
+            .into(),
+        });
+        m.push(MenuItem::Separator);
+        m.push(
             StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|t: &mut Self| {
-                    t.quitting.store(true, Ordering::Relaxed);
-                    if let Some(c) = t.ctx.get() {
-                        c.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    t.window.quit();
                     std::thread::spawn(|| {
                         std::thread::sleep(std::time::Duration::from_millis(800));
                         // Unmute the PC if we muted it for "PC sound on phone".
@@ -101,6 +205,20 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
-        ]
+        );
+        m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_snaps_to_nearest_preset() {
+        assert_eq!(nearest_preset(1.0), 1);
+        assert_eq!(nearest_preset(0.1), 0);
+        assert_eq!(nearest_preset(2.4), 3);
+        assert_eq!(nearest_preset(9.0), 5);
     }
 }

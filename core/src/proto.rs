@@ -81,7 +81,7 @@ pub enum ControlMsg {
     Ping { t_us: u64 },
     Pong { t_us: u64 },
     LatencyMarker { capture_ts_us: u64 },
-    /// Phone → PC: playback volume for this phone's stream (0.0–1.5).
+    /// Phone → PC: playback volume for this phone's stream (0.0–4.0, above 1.0 is a boost).
     RemoteVolume { volume: f32 },
     /// Phone → PC: mute this phone's stream on the PC.
     RemoteMute { muted: bool },
