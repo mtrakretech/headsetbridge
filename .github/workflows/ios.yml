@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [claude/project-thread-7zgs9h]
 
 jobs:
   testflight:
