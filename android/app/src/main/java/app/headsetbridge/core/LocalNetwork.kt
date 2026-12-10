@@ -57,6 +57,13 @@ class LocalNetwork(context: Context, private val onChange: () -> Unit) {
             else -> null
         }
 
+        /** The link this phone uses to reach `host` (same /24 network), or null if unknown. */
+        fun linkTo(host: String, addrs: List<Pair<String, String>> = addresses()): String? {
+            val net = host.substringBeforeLast('.', "")
+            if (net.isEmpty()) return null
+            return addrs.firstOrNull { it.second.substringBeforeLast('.') == net }?.first
+        }
+
         /** This phone's local IPv4 addresses with their link type, for "Connect by IP" on the PC side. */
         fun addresses(): List<Pair<String, String>> = runCatching {
             java.net.NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp }.flatMap { ni ->

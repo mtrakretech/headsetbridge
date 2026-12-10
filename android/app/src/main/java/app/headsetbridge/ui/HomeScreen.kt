@@ -454,8 +454,9 @@ private fun HeroCard(
                 state is ConnState.Rejected -> "The PC said no" to "Pick the PC again below to retry pairing."
                 else -> "Choose your PC" to "Pick it from the list below — it appears when HeadsetBridge runs on it."
             }
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = Hb.Text)
-            Text(sub, style = MaterialTheme.typography.bodyMedium, color = Hb.Muted)
+            if (streaming && connected) SoundWave(level = if (muted) 0f else level)
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = Hb.Text, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, style = MaterialTheme.typography.bodyMedium, color = Hb.Muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             if (state is ConnState.AwaitingApproval) {
                 Text(
                     state.code.chunked(3).joinToString(" "),
@@ -463,13 +464,57 @@ private fun HeroCard(
                     modifier = Modifier.clip(RoundedCornerShape(Hb.radius)).background(Hb.SurfaceHi).padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (state is ConnState.Connected) Chip("● ${"%.0f".format(state.rttMs)} ms", Hb.Ok)
+                val host = CoreBridge.savedPc.collectAsStateWithLifecycle().value?.host
+                val link = remember(host, connected) { host?.let { app.headsetbridge.core.LocalNetwork.linkTo(it) } }
+                if (connected && link != null) Chip(link, Hb.Accent1)
                 if (streaming && privacy) Chip(if (silenceAll) "Fully silent" else "Phone silent", Hb.Accent2)
-                if (pcPlaying) Chip("PC playing · phone paused", Hb.Warn)
+                if (pcPlaying) Chip("PC playing", Hb.Warn)
             }
         }
     }
+}
+
+/** A live, scrolling sound wave of what the phone is sending. */
+@Composable
+private fun SoundWave(level: Float) {
+    val bars = 32
+    val history = remember { androidx.compose.runtime.mutableStateListOf<Float>().apply { repeat(bars) { add(0f) } } }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60)
+            history.removeAt(0)
+            history.add(waveSample(levelRef.floatValue))
+        }
+    }
+    levelRef.floatValue = level
+    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+        val w = size.width / bars
+        val mid = size.height / 2f
+        history.forEachIndexed { i, v ->
+            val h = (v * size.height).coerceAtLeast(3.dp.toPx())
+            val a = 0.35f + 0.65f * (i + 1f) / bars
+            drawRoundRect(
+                Brush.verticalGradient(listOf(Hb.Accent1.copy(alpha = a), Hb.Accent2.copy(alpha = a)), startY = mid - h / 2, endY = mid + h / 2),
+                topLeft = Offset(i * w + w * 0.2f, mid - h / 2),
+                size = Size(w * 0.6f, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w, w),
+            )
+        }
+    }
+}
+
+private val levelRef = androidx.compose.runtime.mutableFloatStateOf(0f)
+
+/** Bar height for a sound level: louder is taller, with a little life so quiet music still moves. */
+internal fun waveSample(level: Float, jitter: Float = kotlin.random.Random.nextFloat()): Float {
+    val l = kotlin.math.sqrt(level.coerceIn(0f, 1f))
+    return if (l < 0.02f) 0f else (l * (0.6f + 0.4f * jitter)).coerceIn(0f, 1f)
 }
 
 @Composable
