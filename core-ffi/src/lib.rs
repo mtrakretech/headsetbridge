@@ -1,6 +1,7 @@
 //! Android bindings for hb-core (UniFFI), plus one raw JNI hot path for PCM frames.
 uniffi::setup_scaffolding!();
 
+#[cfg(target_os = "android")]
 mod jni_hot;
 
 use hb_core::audio::{AudioConfig, LatencyMode as CoreMode};
@@ -201,6 +202,30 @@ impl HbSender {
         });
         *self.sup.lock().unwrap() = Some(sup);
         Ok(())
+    }
+
+    /// Interleaved samples in one audio frame for `mode`: `push_pcm` takes exactly this many.
+    pub fn frame_samples(&self, mode: LatencyMode) -> u32 {
+        let c = AudioConfig::for_mode(mode.into());
+        (c.samples_per_frame() * c.channels as usize) as u32
+    }
+
+    /// One frame of interleaved 48 kHz stereo PCM16 into the stream (iOS broadcast path).
+    pub fn push_pcm(&self, pcm: Vec<i16>) {
+        let peak = pcm.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
+        self.level.store(peak.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.push_pcm(&pcm);
+        }
+    }
+
+    /// `samples` interleaved PCM16 of the PC's sound (silence when none).
+    pub fn pull_pcm(&self, samples: u32) -> Vec<i16> {
+        let mut pcm = vec![0i16; samples as usize];
+        if let Some(s) = self.sup.lock().unwrap().as_ref() {
+            s.pull_pc_audio(&mut pcm);
+        }
+        pcm
     }
 
     pub fn start_stream(&self, mode: LatencyMode) {
