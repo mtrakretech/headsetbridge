@@ -52,6 +52,7 @@ jobs:
           HB_KEYSTORE_PASSWORD: ${{ secrets.HB_KEYSTORE_PASSWORD }}
           HB_KEY_ALIAS: headsetbridge
         run: |
+          if [ -z "$HB_KEYSTORE_B64" ]; then echo "No signing key secret: skipping the APK"; exit 0; fi
           cargo install cargo-ndk --locked
           echo "$HB_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           export HB_KEYSTORE="$RUNNER_TEMP/release.jks"
