@@ -136,6 +136,8 @@ pub enum HubCmd {
     PcVolume(f32, bool),
     /// Panic button: stop PC sound to phones, stop ringing, mute every phone, unmute the PC.
     StopAll,
+    /// Show a desktop notification (e.g. "update ready").
+    Notify { key: String, title: String, body: String },
 }
 
 struct PipelineHandle {
@@ -145,6 +147,7 @@ struct PipelineHandle {
     stop: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
 pub struct Hub {
     pub state: Arc<Mutex<HubState>>,
     pub cmds: mpsc::UnboundedSender<HubCmd>,
@@ -503,6 +506,9 @@ async fn run(
                     HubCmd::PcVolume(level, muted) => {
                         pc_vol = Some((level, muted));
                         server.broadcast(ControlMsg::PcVolume { level, muted });
+                    }
+                    HubCmd::Notify { key, title, body } => {
+                        alerts.send(Alert::Show { key, title, body, urgent: false });
                     }
                     HubCmd::StopAll => {
                         for fp in share.targets.clone() {

@@ -683,7 +683,8 @@ private fun UpdatesSection() {
     val ctx = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val st by app.headsetbridge.core.Updater.state.collectAsStateWithLifecycle()
-    val auto by CoreBridge.settings.checkUpdates.collectAsStateWithLifecycle()
+    val check by CoreBridge.settings.checkUpdates.collectAsStateWithLifecycle()
+    val autoDl by CoreBridge.settings.autoDownloadUpdates.collectAsStateWithLifecycle()
     Section("Updates") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -693,24 +694,64 @@ private fun UpdatesSection() {
                     app.headsetbridge.core.Updater.State.Checking -> "Checking GitHub…" to Hb.Muted
                     app.headsetbridge.core.Updater.State.UpToDate -> "You have the latest version" to Hb.Ok
                     is app.headsetbridge.core.Updater.State.Available -> "Version ${s.r.version} is available" to Hb.Accent1
-                    is app.headsetbridge.core.Updater.State.Downloading -> "Downloading and checking ${s.version}…" to Hb.Muted
+                    is app.headsetbridge.core.Updater.State.Downloading -> "Downloading and verifying ${s.version}…" to Hb.Muted
+                    is app.headsetbridge.core.Updater.State.Ready -> "Version ${s.r.version} is ready to install" to Hb.Ok
                     is app.headsetbridge.core.Updater.State.Failed -> s.message to Hb.Danger
                 }
                 Text(line, style = MaterialTheme.typography.bodySmall, color = col)
             }
             when (val s = st) {
                 is app.headsetbridge.core.Updater.State.Available ->
-                    androidx.compose.material3.Button(onClick = { scope.launch { app.headsetbridge.core.Updater.install(ctx, s.r) } }) { Text("Install") }
+                    androidx.compose.material3.Button(onClick = { scope.launch { app.headsetbridge.core.Updater.download(ctx, s.r) } }) { Text("Download") }
+                is app.headsetbridge.core.Updater.State.Ready ->
+                    androidx.compose.material3.Button(onClick = { app.headsetbridge.core.Updater.install(ctx, s.file) }) { Text("Install") }
                 app.headsetbridge.core.Updater.State.Checking, is app.headsetbridge.core.Updater.State.Downloading ->
                     androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 else -> FilledTonalButton(onClick = { scope.launch { app.headsetbridge.core.Updater.check() } }) { Text("Check now") }
             }
         }
-        (st as? app.headsetbridge.core.Updater.State.Available)?.r?.notes?.takeIf { it.isNotBlank() }?.let {
-            Text(it.trim(), style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        if (st is app.headsetbridge.core.Updater.State.Ready && !app.headsetbridge.core.Updater.canInstall(ctx)) {
+            Text(
+                "To install, Android needs \"Install unknown apps\" turned on for HeadsetBridge (one time).",
+                style = MaterialTheme.typography.bodySmall, color = Hb.Muted,
+            )
+            FilledTonalButton(onClick = { app.headsetbridge.core.Updater.openInstallPermission(ctx) }) { Text("Allow installing updates") }
         }
-        ToggleRow("Check for updates when the app opens", "Asks GitHub for the latest release. Android asks you before anything installs.", auto) {
+        val notes = when (val s = st) {
+            is app.headsetbridge.core.Updater.State.Available -> s.r.notes
+            is app.headsetbridge.core.Updater.State.Ready -> s.r.notes
+            else -> ""
+        }
+        if (notes.isNotBlank()) {
+            Text(notes.trim(), style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        }
+        ToggleRow("Check for updates", "Asks GitHub for the latest release when the app opens and every 6 hours.", check) {
             CoreBridge.settings.setCheckUpdates(it)
         }
+        ToggleRow("Download updates automatically", "Gets and verifies a new version in the background. Android asks you before it installs.", autoDl) {
+            CoreBridge.settings.setAutoDownloadUpdates(it)
+        }
     }
+}
+
+/** Pops up once when a downloaded update is ready, so the user can install it right away. */
+@Composable
+fun UpdateReadyPrompt() {
+    val ctx = LocalContext.current
+    val st by app.headsetbridge.core.Updater.state.collectAsStateWithLifecycle()
+    val ready = st as? app.headsetbridge.core.Updater.State.Ready ?: return
+    var dismissed by androidx.compose.runtime.saveable.rememberSaveable(ready.r.version) { androidx.compose.runtime.mutableStateOf(false) }
+    if (dismissed) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { dismissed = true },
+        title = { Text("Update ready") },
+        text = { Text("HeadsetBridge ${ready.r.version} is downloaded and verified. Install it now?") },
+        confirmButton = {
+            androidx.compose.material3.Button(onClick = {
+                dismissed = true
+                app.headsetbridge.core.Updater.install(ctx, ready.file)
+            }) { Text(if (app.headsetbridge.core.Updater.canInstall(ctx)) "Install" else "Allow and install") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("Later") } },
+    )
 }

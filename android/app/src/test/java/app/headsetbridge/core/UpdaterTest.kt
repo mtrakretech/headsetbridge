@@ -41,4 +41,21 @@ class UpdaterTest {
         assertFalse(Updater.trusted("https://github.com.evil.io/x"))
         assertFalse(Updater.trusted("http://github.com/x"))
     }
+
+    @Test
+    fun checksAtStartThenEverySixHours() {
+        val now = 1_000_000_000L
+        assertTrue(Updater.shouldCheck(true, true, null, now))
+        assertFalse(Updater.shouldCheck(false, true, null, now))
+        assertFalse(Updater.shouldCheck(true, false, null, now))
+        assertFalse(Updater.shouldCheck(true, true, now, now + 1000))
+        assertTrue(Updater.shouldCheck(true, true, now, now + Updater.CHECK_EVERY_MS))
+    }
+
+    @Test
+    fun busyOrReadyStatesBlockNewChecks() {
+        assertTrue(Updater.idle(Updater.State.UpToDate))
+        assertFalse(Updater.idle(Updater.State.Checking))
+        assertFalse(Updater.idle(Updater.State.Downloading("0.3.1")))
+    }
 }

@@ -33,6 +33,8 @@ object Updater {
         data object UpToDate : State
         data class Available(val r: Release) : State
         data class Downloading(val version: String) : State
+        /** Downloaded and verified; waits for the user to tap Install. */
+        data class Ready(val r: Release, val file: File) : State
         data class Failed(val message: String) : State
     }
 
@@ -40,6 +42,28 @@ object Updater {
     val state: StateFlow<State> = _state
 
     val current: String get() = BuildConfig.VERSION_NAME
+
+    /** How often a running app looks for a new release. */
+    const val CHECK_EVERY_MS = 6L * 60 * 60 * 1000
+
+    /** Nothing in progress and nothing waiting, so a new check may start. */
+    fun idle(s: State): Boolean = s is State.Idle || s is State.UpToDate || s is State.Available || s is State.Failed
+
+    /** Checking is on, nothing is busy, and the last check is old enough (or never ran). */
+    fun shouldCheck(enabled: Boolean, idle: Boolean, lastMs: Long?, nowMs: Long): Boolean =
+        enabled && idle && (lastMs == null || nowMs - lastMs >= CHECK_EVERY_MS)
+
+    private var lastCheckMs: Long? = null
+
+    /** Called every minute while the app runs: checks when due and, if allowed, downloads. */
+    suspend fun tick(ctx: Context, enabled: Boolean, autoDownload: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!shouldCheck(enabled, idle(_state.value), lastCheckMs, now)) return
+        lastCheckMs = now
+        check()
+        val s = _state.value
+        if (autoDownload && s is State.Available) download(ctx, s.r)
+    }
 
     fun parse(v: String): Triple<Int, Int, Int>? {
         val p = v.trim().removePrefix("v").split(".")
@@ -117,16 +141,8 @@ object Updater {
         }.getOrElse { State.Failed("Couldn't check: ${it.message}") }
     }
 
-    /** Downloads and verifies the APK, then opens Android's installer. */
-    suspend fun install(ctx: Context, r: Release) = withContext(Dispatchers.IO) {
-        if (!ctx.packageManager.canRequestPackageInstalls()) {
-            // Android needs the user's OK once: "Install unknown apps" for HeadsetBridge.
-            ctx.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            return@withContext
-        }
+    /** Downloads and verifies the APK. Nothing installs until the user taps Install. */
+    suspend fun download(ctx: Context, r: Release) = withContext(Dispatchers.IO) {
         _state.value = State.Downloading(r.version)
         _state.value = runCatching {
             val want = sumFor(String(get(r.sumsUrl, 64 * 1024)), r.apkName) ?: error("no checksum for ${r.apkName}")
@@ -135,12 +151,48 @@ object Updater {
             if (got != want) error("download is damaged (checksum mismatch)")
             val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
             val file = File(dir, "HeadsetBridge.apk").apply { writeBytes(apk) }
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
-            ctx.startActivity(
-                Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            State.Available(r)
+            notifyReady(ctx, r.version)
+            State.Ready(r, file)
         }.getOrElse { State.Failed(it.message ?: "update failed") }
+    }
+
+    /** Android allows installing only after "Install unknown apps" is on for HeadsetBridge. */
+    fun canInstall(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()
+
+    /** Opens the system page where the user turns on "Install unknown apps". */
+    fun openInstallPermission(ctx: Context) {
+        ctx.startActivity(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    /** Hands the verified APK to Android's installer, which asks the user to confirm. */
+    fun install(ctx: Context, file: File) {
+        if (!canInstall(ctx)) return openInstallPermission(ctx)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private const val CHANNEL = "updates"
+
+    private fun notifyReady(ctx: Context, version: String) {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL, "App updates", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        val open = android.app.PendingIntent.getActivity(
+            ctx, 10, Intent(ctx, app.headsetbridge.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = android.app.Notification.Builder(ctx, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("HeadsetBridge $version is ready")
+            .setContentText("Tap to install the update.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(7, n) }
     }
 }

@@ -38,9 +38,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        // Look for a newer release once per launch; nothing installs without the user's tap.
-        if (savedInstanceState == null && app.headsetbridge.core.CoreBridge.settings.checkUpdates.value) {
-            lifecycleScope.launch { app.headsetbridge.core.Updater.check() }
+        // Look for a newer release at start and every 6 hours while the app runs; download it
+        // in the background if allowed. Nothing installs without the user's tap.
+        lifecycleScope.launch {
+            while (true) {
+                val st = app.headsetbridge.core.CoreBridge.settings
+                app.headsetbridge.core.Updater.tick(applicationContext, st.checkUpdates.value, st.autoDownloadUpdates.value)
+                kotlinx.coroutines.delay(60_000)
+            }
         }
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -51,6 +56,7 @@ class MainActivity : ComponentActivity() {
             val look by CoreBridge.settings.look.collectAsStateWithLifecycle()
             HbTheme(look) {
                 HomeScreen(onStartStreaming = ::startStreaming, onStopStreaming = { CaptureService.stop(this) })
+                app.headsetbridge.ui.UpdateReadyPrompt()
             }
         }
         handleStartExtra(intent)

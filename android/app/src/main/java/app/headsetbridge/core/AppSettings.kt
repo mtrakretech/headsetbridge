@@ -53,12 +53,17 @@ class AppSettings(context: Context) {
     /** Look for a new version on GitHub when the app opens. */
     val checkUpdates: StateFlow<Boolean> = _checkUpdates
     fun setCheckUpdates(v: Boolean) { _checkUpdates.value = v; prefs.edit().putBoolean(CHECK_UPDATES, v).apply() }
+    private val _autoDownload = MutableStateFlow(prefs.getBoolean(AUTO_DOWNLOAD, true))
+    /** Download a new version in the background as soon as it is found (installs only on tap). */
+    val autoDownloadUpdates: StateFlow<Boolean> = _autoDownload
+    fun setAutoDownloadUpdates(v: Boolean) { _autoDownload.value = v; prefs.edit().putBoolean(AUTO_DOWNLOAD, v).apply() }
 
     fun setLook(v: Look) { _look.value = v; prefs.edit().putString(LOOK, v.toJson()).apply() }
 
     private companion object {
         const val PRIVACY = "privacy_mode"
         const val CHECK_UPDATES = "check_updates"
+        const val AUTO_DOWNLOAD = "auto_download_updates"
         const val PAUSE = "pause_when_pc_plays"
         const val AUTO = "auto_connect"
         const val VOLUME = "remote_volume"

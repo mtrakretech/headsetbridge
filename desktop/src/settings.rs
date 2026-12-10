@@ -43,6 +43,8 @@ pub struct Settings {
     pub default_volume: f32,
     /// Look for a new version on GitHub when the app starts.
     pub check_updates: bool,
+    /// Download a new version in the background as soon as it is found (installs only on click).
+    pub auto_download_updates: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +66,7 @@ impl Default for Settings {
             alert_volume: 0.7,
             default_volume: 1.0,
             check_updates: true,
+            auto_download_updates: true,
         }
     }
 }
@@ -130,6 +133,7 @@ mod tests {
         assert_eq!(s.alert_volume, 0.7);
         assert_eq!(s.default_volume, 1.0);
         assert!(s.check_updates);
+        assert!(s.auto_download_updates);
     }
 
     #[test]
