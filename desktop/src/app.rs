@@ -35,6 +35,8 @@ pub struct App {
     forget_armed: Option<Fingerprint>,
     meters: HashMap<Fingerprint, f32>,
     update: UpdState,
+    /// The update version whose "ready" popup the user closed with Later.
+    later: Option<String>,
 }
 
 /// Where the updater is, shown in Settings and the sidebar.
@@ -134,6 +136,33 @@ pub fn run_update(st: &UpdState, window: &Arc<crate::window::Window>, hub: &Hub,
 }
 
 impl App {
+    /// Same as the phone: once an update is downloaded and verified, ask to install it.
+    fn update_popup(&mut self, ctx: &egui::Context) {
+        let Upd::Ready(v) = self.update.lock().unwrap().clone() else { return };
+        if self.later.as_deref() == Some(v.as_str()) {
+            return;
+        }
+        egui::Window::new("Update ready")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("HeadsetBridge {v} is downloaded and verified."));
+                ui.label(RichText::new("Install it now? The app restarts in a moment.").small().color(muted()));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new("Install & restart").color(on_accent())).fill(accent())).clicked() {
+                        if let Err(e) = crate::update::apply_and_restart() {
+                            *self.update.lock().unwrap() = Upd::Failed(e);
+                        }
+                    }
+                    if ui.button("Later").clicked() {
+                        self.later = Some(v.clone());
+                    }
+                });
+            });
+    }
+
     fn run_update(&self, install: Option<crate::update::Release>) {
         run_update(&self.update, &self.window, &self.hub, install);
     }
@@ -177,6 +206,7 @@ impl App {
             forget_armed: None,
             meters: HashMap::new(),
             update,
+            later: None,
         };
         app
     }
@@ -217,9 +247,17 @@ impl eframe::App for App {
             && crate::window::close_action(settings.close_to_tray, self.tray_ok.load(Ordering::Relaxed), self.window.quitting.load(Ordering::Relaxed))
                 == crate::window::CloseAction::HideToTray
         {
-            // Let the window close; main keeps the app in the tray and can open it again.
+            // Linux (Wayland can't hide windows): let the window close; main keeps the app in
+            // the tray and opens a new window on request. Windows: just hide it in place.
             self.window.hide();
+            #[cfg(windows)]
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
+
+        self.update_popup(&ctx);
 
         let snap = {
             let s = self.hub.state.lock().unwrap();

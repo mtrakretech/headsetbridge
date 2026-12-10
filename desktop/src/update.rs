@@ -6,7 +6,10 @@ use std::io::Read;
 /// Where releases are published.
 pub const REPO: &str = "mtrakretech/headsetbridge";
 /// This app's asset in each release.
+#[cfg(not(windows))]
 pub const ASSET: &str = "hb-desktop-linux-x86_64";
+#[cfg(windows)]
+pub const ASSET: &str = "hb-desktop-windows-x86_64.exe";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_BINARY: u64 = 200 * 1024 * 1024;
 
@@ -81,7 +84,7 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
 /// The latest release, if it is newer than this build.
 pub fn check() -> Result<Option<Release>, String> {
     let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 1024 * 1024)?;
-    let r = parse_release(&String::from_utf8_lossy(&body)).ok_or("release has no Linux build")?;
+    let r = parse_release(&String::from_utf8_lossy(&body)).ok_or("release has no build for this PC")?;
     Ok(is_newer(&r.version, CURRENT).then_some(r))
 }
 
@@ -104,7 +107,7 @@ fn staged_path() -> Result<std::path::PathBuf, String> {
 pub fn download(r: &Release) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let sums = String::from_utf8_lossy(&get(&r.sums_url, 64 * 1024)?).to_string();
-    let want = sum_for(&sums, ASSET).ok_or("release has no checksum for the Linux build")?;
+    let want = sum_for(&sums, ASSET).ok_or("release has no checksum for this PC's build")?;
     let bin = get(&r.binary_url, MAX_BINARY)?;
     let got = format!("{:x}", Sha256::digest(&bin));
     if got != want {
@@ -112,14 +115,24 @@ pub fn download(r: &Release) -> Result<(), String> {
     }
     let tmp = staged_path()?;
     std::fs::write(&tmp, &bin).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
 /// Swaps the verified download in and restarts into it. Only called on the user's click.
 pub fn apply_and_restart() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Windows can't replace a running exe, but it can rename it: move it aside first.
+    #[cfg(windows)]
+    {
+        let old = exe.with_extension("old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&exe, &old).map_err(|e| format!("couldn't install the update: {e}"))?;
+    }
     // Renaming over a running binary is fine on Linux: this process keeps the old file.
     std::fs::rename(staged_path()?, &exe).map_err(|e| format!("couldn't install the update: {e}"))?;
     restart()
