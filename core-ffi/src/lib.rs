@@ -334,7 +334,7 @@ impl HbSender {
     }
 
     /// Opaque pointer for `NativeAudio.pushPcm`. Valid while this object is alive.
-    pub fn handle(&self) -> u64 {
+    pub fn native_handle(&self) -> u64 {
         self as *const HbSender as u64
     }
 }
