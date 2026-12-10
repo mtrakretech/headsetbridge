@@ -1,0 +1,41 @@
+name: HeadsetBridge
+options:
+  bundleIdPrefix: app.headsetbridge
+  deploymentTarget: { iOS: "16.0" }
+settings:
+  base:
+    DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: ${HB_VERSION}
+    CURRENT_PROJECT_VERSION: ${HB_BUILD}
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+targets:
+  HeadsetBridge:
+    type: application
+    platform: iOS
+    sources: [App, Shared, Generated]
+    dependencies:
+      - framework: HbCore.xcframework
+        embed: false
+      - target: Broadcast
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.headsetbridge.ios
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
+        OTHER_LDFLAGS: [-lc++, -framework, SystemConfiguration]
+  Broadcast:
+    type: app-extension
+    platform: iOS
+    sources: [Broadcast, Shared, Generated]
+    dependencies:
+      - framework: HbCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.headsetbridge.ios.broadcast
+        INFOPLIST_FILE: Broadcast/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Broadcast/Broadcast.entitlements
+        OTHER_LDFLAGS: [-lc++, -framework, SystemConfiguration]

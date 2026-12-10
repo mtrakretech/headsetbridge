@@ -1,0 +1,183 @@
+import AVFoundation
+import Foundation
+import UIKit
+
+struct FoundPc: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let host: String
+    let port: UInt16
+}
+
+/// App-side state: pairing with the PC, the PC list, "PC sound on iPhone", and the live view
+/// of the broadcast that the extension runs.
+@MainActor
+final class Model: NSObject, ObservableObject {
+    @Published var state: ConnState = .idle
+    @Published var found: [FoundPc] = []
+    @Published var level: Float = 0
+    @Published var rtt: Float = 0
+    @Published var live = false
+    @Published var pcSound = false
+    @Published var volume: Float = Shared.volume { didSet { Shared.volume = volume; sender?.setRemoteVolume(volume: volume) } }
+    @Published var muted: Bool = Shared.muted { didSet { Shared.muted = muted; sender?.setRemoteMute(muted: muted) } }
+    @Published var pcName: String? = Shared.pcName
+    @Published var error: String?
+
+    private var sender: HbSender?
+    private var browser: NetServiceBrowser?
+    private var resolving: [NetService] = []
+    private var timer: Timer?
+    private let player = PcPlayer()
+
+    override init() {
+        super.init()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        live = Shared.isLive
+        level = live ? Shared.liveLevel : (sender?.level() ?? 0)
+        rtt = live ? Shared.liveRtt : (sender?.stats().rttMs ?? 0)
+    }
+
+    // MARK: Discovery
+
+    func startDiscovery() {
+        browser?.stop()
+        found = []
+        let b = NetServiceBrowser()
+        b.delegate = self
+        b.searchForServices(ofType: "_headsetbridge._udp.", inDomain: "local.")
+        browser = b
+    }
+
+    // MARK: Pairing / connection
+
+    func connect(_ pc: FoundPc) {
+        if Shared.host != pc.host || Shared.port != pc.port { Shared.fingerprint = nil }
+        Shared.host = pc.host
+        Shared.port = pc.port
+        Shared.pcName = pc.name
+        pcName = pc.name
+        reconnect()
+    }
+
+    func connectByIp(_ text: String) {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: ":")
+        guard let host = parts.first.map(String.init), !host.isEmpty else { return }
+        let port = parts.count > 1 ? UInt16(parts[1]) ?? Shared.defaultPort : Shared.defaultPort
+        connect(FoundPc(name: host, host: host, port: port))
+    }
+
+    func reconnect() {
+        guard let host = Shared.host else { return }
+        error = nil
+        do {
+            if sender == nil {
+                let s = try HbSender(dataDir: Shared.dataDir, deviceName: UIDevice.current.name)
+                s.setListener(listener: Listener(model: self))
+                sender = s
+            }
+            try sender?.connect(host: host, port: Shared.port, pinnedFingerprintHex: Shared.fingerprint)
+        } catch {
+            self.error = "Couldn't connect: \(error.localizedDescription)"
+        }
+    }
+
+    func forget() {
+        setPcSound(false)
+        sender?.disconnect()
+        Shared.host = nil
+        Shared.fingerprint = nil
+        Shared.pcName = nil
+        pcName = nil
+        state = .idle
+    }
+
+    fileprivate func stateChanged(_ s: ConnState) {
+        state = s
+        if case .connected = s, let fp = sender?.serverFingerprintHex() {
+            Shared.fingerprint = fp
+            sender?.setRemoteVolume(volume: volume)
+            sender?.setRemoteMute(muted: muted)
+            if pcSound { sender?.requestPcAudio(on: true) }
+        }
+    }
+
+    // MARK: PC sound on iPhone
+
+    func setPcSound(_ on: Bool) {
+        pcSound = on
+        sender?.requestPcAudio(on: on)
+        if on, let sender { player.start(sender) } else { player.stop() }
+    }
+
+    var connected: Bool { if case .connected = state { return true } else { return false } }
+}
+
+extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
+    nonisolated func netServiceBrowser(_ b: NetServiceBrowser, didFind s: NetService, moreComing: Bool) {
+        Task { @MainActor in
+            s.delegate = self
+            resolving.append(s)
+            s.resolve(withTimeout: 5)
+        }
+    }
+
+    nonisolated func netServiceDidResolveAddress(_ s: NetService) {
+        Task { @MainActor in
+            guard let host = s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
+            let pc = FoundPc(name: s.name, host: host, port: UInt16(s.port))
+            if !found.contains(pc) { found.append(pc) }
+            resolving.removeAll { $0 == s }
+        }
+    }
+}
+
+/// Bridges core callbacks (any thread) to the main actor.
+private final class Listener: HbListener, @unchecked Sendable {
+    weak var model: Model?
+    init(model: Model) { self.model = model }
+    func onStateChanged(state: ConnState) { Task { @MainActor in model?.stateChanged(state) } }
+    func onPcAudio(playing: Bool) {}
+    func onMediaCommand(cmd: MediaCmd) {}
+    func onPcStream(active: Bool) {}
+    func onPcNowPlaying(app: String, title: String, artist: String, playing: Bool) {}
+    func onPcProgress(positionMs: UInt64, lengthMs: UInt64) {}
+    func onPcVolume(level: Float, muted: Bool) {}
+}
+
+/// Plays the PC's sound on the iPhone (keeps running in the background: audio background mode).
+final class PcPlayer {
+    private var engine: AVAudioEngine?
+
+    func start(_ sender: HbSender) {
+        stop()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, options: [.mixWithOthers])
+        try? session.setActive(true)
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)!
+        let node = AVAudioSourceNode(format: fmt) { _, _, frames, abl in
+            let pcm = sender.pullPcm(samples: UInt32(frames) * 2)
+            let bufs = UnsafeMutableAudioBufferListPointer(abl)
+            for c in 0..<min(2, bufs.count) {
+                guard let d = bufs[c].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for i in 0..<Int(frames) { d[i] = Float(pcm[i * 2 + c]) / 32768 }
+            }
+            return noErr
+        }
+        let e = AVAudioEngine()
+        e.attach(node)
+        e.connect(node, to: e.mainMixerNode, format: fmt)
+        try? e.start()
+        engine = e
+    }
+
+    func stop() {
+        engine?.stop()
+        engine = nil
+    }
+}

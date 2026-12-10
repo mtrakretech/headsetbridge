@@ -10,3 +10,7 @@ android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 keystore.properties
 android/keystore.properties
+ios/Generated/
+ios/HbCore.xcframework/
+ios/*.xcodeproj/
+ios/build/
