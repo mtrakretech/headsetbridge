@@ -30,7 +30,7 @@ class AppSettings(context: Context) {
     private val _forward = MutableStateFlow(prefs.getBoolean(FORWARD, true))
     /** Send phone notifications and incoming calls to the PC. */
     val forwardNotifications: StateFlow<Boolean> = _forward
-    private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, false))
+    private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, true))
     /** While streaming, also silence notification, ringtone and system sounds on the phone. */
     val silenceAll: StateFlow<Boolean> = _silenceAll
     private val _pcAudio = MutableStateFlow(prefs.getBoolean(PC_AUDIO, false))

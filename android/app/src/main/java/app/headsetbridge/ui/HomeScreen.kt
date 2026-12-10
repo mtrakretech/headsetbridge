@@ -95,6 +95,7 @@ import app.headsetbridge.core.CoreBridge
 import app.headsetbridge.core.FoundPc
 import app.headsetbridge.core.PairedPcStore
 import app.headsetbridge.core.Perms
+import app.headsetbridge.core.checklist
 import kotlinx.coroutines.delay
 import uniffi.hb_core_ffi.ConnState
 import uniffi.hb_core_ffi.LatencyMode
@@ -296,15 +297,16 @@ private fun SettingsTab() {
     val listenerOk = remember(resumes) { Perms.notificationAccess(ctx) }
     val dndOk = remember(resumes) { Perms.dndAccess(ctx) }
 
+    PermissionsSection(resumes)
+
     UpdatesSection()
 
     Section("Silence the phone") {
         ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }
         ToggleRow(
-            "Silence everything",
-            "Also mutes notification, ringtone and system sounds on the phone. Your PC plays a chime or ring in the headset instead. Alarms always ring.",
+            "Notification sounds on PC",
+            "While streaming, notification, ringtone and system sounds stay off on the phone and your PC plays a chime or ring in the headset instead. Alarms always ring.",
             silenceAll,
-            enabled = privacy,
         ) { s.setSilenceAll(it) }
         val stuck by CoreBridge.silenceStuck.collectAsStateWithLifecycle()
         if (silenceAll && (!dndOk || stuck)) {
@@ -367,6 +369,27 @@ private fun SettingsTab() {
         color = Hb.Muted,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
     )
+}
+
+/** Every permission the app uses, with its state and a button to grant it. */
+@Composable
+private fun PermissionsSection(resumes: Int) {
+    val ctx = LocalContext.current
+    val items = remember(resumes) { Perms.checklist(ctx) }
+    val missing = items.count { !it.granted }
+    Section(if (missing == 0) "Permissions · all set" else "Permissions · $missing to allow") {
+        for (p in items) {
+            if (p.granted) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(p.title, color = Hb.Ok, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                PermissionRow(p.title, p.why) { p.grant(ctx) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -545,6 +568,16 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
                 Button(onClick = { CoreBridge.connect(host, port.toIntOrNull() ?: PairedPcStore.DEFAULT_PORT) }, enabled = host.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text("Connect")
                 }
+                val mine = remember { app.headsetbridge.core.LocalNetwork.addresses() }
+                if (mine.isNotEmpty()) {
+                    Text("This phone: " + mine.joinToString(" · ") { "${it.first} ${it.second}" }, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+                }
+                Text(
+                    "No internet needed. Without a router: turn on this phone's Hotspot, USB tethering or Bluetooth tethering " +
+                        "(Settings → Hotspot), join it from the PC (for Bluetooth: pair the phone and connect to \"Network access point\"), " +
+                        "then enter the PC's address shown in the PC app. Bluetooth works but adds delay; choose Stable on the PC.",
+                    style = MaterialTheme.typography.bodySmall, color = Hb.Muted,
+                )
             }
         }
     }

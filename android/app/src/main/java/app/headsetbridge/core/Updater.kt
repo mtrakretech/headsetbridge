@@ -61,6 +61,8 @@ object Updater {
         if (!shouldCheck(enabled, idle(_state.value), lastCheckMs, now)) return
         lastCheckMs = now
         check()
+        // Automatic checks stay quiet without internet; "Check now" still shows the error.
+        if (_state.value is State.Failed) { _state.value = State.Idle; return }
         val s = _state.value
         if (autoDownload && s is State.Available) download(ctx, s.r)
     }

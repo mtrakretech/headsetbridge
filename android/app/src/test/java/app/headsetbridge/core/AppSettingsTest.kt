@@ -46,7 +46,7 @@ class AppSettingsTest {
     fun phase3Defaults() {
         val s = AppSettings(ctx)
         assertTrue(s.forwardNotifications.value)
-        assertFalse("silencing ringtone needs an explicit opt-in", s.silenceAll.value)
+        assertTrue("notification sounds play on the PC by default (owner asked)", s.silenceAll.value)
         assertFalse(s.pcAudio.value)
         assertEquals(Look.default, s.look.value)
     }

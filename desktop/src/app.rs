@@ -114,6 +114,11 @@ pub fn start_update_timer(st: UpdState, window: Arc<crate::window::Window>, hub:
                 if crate::update::should_check(on, idle, last, now) {
                     last = Some(now);
                     update_job(&st, &|| window.repaint(), &hub.cmds, None, auto);
+                    // Automatic checks stay quiet without internet; "Check now" still shows errors.
+                    let mut u = st.lock().unwrap();
+                    if matches!(*u, Upd::Failed(_)) {
+                        *u = Upd::Idle;
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
