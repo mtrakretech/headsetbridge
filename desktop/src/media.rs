@@ -27,6 +27,7 @@ pub enum MediaReq {
 }
 
 /// MPRIS `Seek` takes an offset: how far to move from `now_us` to reach `target_ms`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn seek_offset_us(target_ms: u64, now_us: i64) -> i64 {
     target_ms as i64 * 1000 - now_us
 }
@@ -113,13 +114,16 @@ impl AutoPause {
 }
 
 /// Talks to MPRIS players on the session bus. Every call fails soft: no bus, no players.
+#[cfg(target_os = "linux")]
 pub struct Mpris {
     conn: Option<zbus::blocking::Connection>,
 }
 
 const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+#[cfg(target_os = "linux")]
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 
+#[cfg(target_os = "linux")]
 impl Mpris {
     pub fn connect() -> Self {
         Self { conn: zbus::blocking::Connection::session().ok() }
@@ -198,6 +202,7 @@ impl Mpris {
 }
 
 /// Title, artist and length (µs) from a player's `Metadata`; empty when the player gives none.
+#[cfg(target_os = "linux")]
 fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String, i64) {
     use zbus::zvariant::OwnedValue;
     let Ok(reply) = c.call_method(Some(bus), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER_IFACE, "Metadata")) else {
@@ -219,6 +224,26 @@ fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String, i64) 
         })
         .unwrap_or(0);
     (title, artist, length)
+}
+
+/// Windows: media control (pause/resume, now playing) isn't wired up yet; no players.
+#[cfg(not(target_os = "linux"))]
+pub struct Mpris;
+
+#[cfg(not(target_os = "linux"))]
+impl Mpris {
+    pub fn connect() -> Self {
+        Mpris
+    }
+    pub fn available(&self) -> bool {
+        false
+    }
+    pub fn players(&self) -> Vec<Player> {
+        Vec::new()
+    }
+    pub fn command(&self, _cmd: hb_core::proto::MediaCmd) {}
+    pub fn seek_to(&self, _target_ms: u64) {}
+    pub fn apply(&self, _action: &Action) {}
 }
 
 /// Background thread: every 300 ms, read players, apply auto-pause, report PC playback.

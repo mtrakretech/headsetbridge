@@ -1,18 +1,16 @@
 [package]
 name = "hb-desktop"
-version = "0.3.2"
+version = "0.3.3"
 edition.workspace = true
 publish = false
 
 [dependencies]
 directories = "6"
-eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "accesskit"] }
 epaint = { version = "0.38", features = ["color_fonts"] }
 hb-core = { path = "../core" }
 if-addrs = "0.16.0"
-ksni = "0.3.8"
 mdns-sd = "0.22.1"
-pipewire = { version = "0.10", features = ["v0_3_49"] }
 rtrb = "0.4"
 bytes = "1"
 rubato = "5.1"
@@ -23,7 +21,18 @@ ureq = "3"
 png = "0.18"
 resvg = { version = "0.51", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+ksni = "0.3.8"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.16"
+tray-icon = "0.21"
+tauri-winrt-notification = "0.7"
+winreg = "0.55"
 
 [dev-dependencies]
 tempfile = "3"

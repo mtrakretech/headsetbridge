@@ -1,19 +1,27 @@
-//! HeadsetBridge desktop: receives phone audio and plays it through PipeWire.
+//! HeadsetBridge desktop: receives phone audio and plays it through PipeWire (Linux) or
+//! WASAPI (Windows).
+// No console window behind the app on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod alerts;
 mod app;
+#[cfg_attr(windows, path = "win/autostart.rs")]
 mod autostart;
 mod discovery;
 mod drift;
 mod icons;
 mod media;
 mod notes;
+#[cfg_attr(windows, path = "win/pc_capture.rs")]
 mod pc_capture;
+#[cfg_attr(windows, path = "win/player.rs")]
 mod player;
 mod receiver;
 mod settings;
+#[cfg_attr(windows, path = "win/single.rs")]
 mod single;
 mod theme;
 mod text;
+#[cfg_attr(windows, path = "win/tray.rs")]
 mod tray;
 mod update;
 mod window;
@@ -87,6 +95,13 @@ fn main() {
     let update = app::new_update_state();
     app::start_update_timer(update.clone(), win.clone(), hub.clone());
     let tray_ok = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    {
+        // The Windows tray lives on this (UI) thread; eframe's loop pumps its messages.
+        let tray = tray::Tray { hub: hub.clone(), window: win.clone(), update: update.clone() };
+        tray_ok.store(tray::start(tray), Ordering::Relaxed);
+    }
+    #[cfg(target_os = "linux")]
     {
         let tray = tray::Tray { hub: hub.clone(), window: win.clone(), update: update.clone() };
         let ok = tray_ok.clone();

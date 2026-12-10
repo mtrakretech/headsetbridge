@@ -247,8 +247,14 @@ impl eframe::App for App {
             && crate::window::close_action(settings.close_to_tray, self.tray_ok.load(Ordering::Relaxed), self.window.quitting.load(Ordering::Relaxed))
                 == crate::window::CloseAction::HideToTray
         {
-            // Let the window close; main keeps the app in the tray and can open it again.
+            // Linux (Wayland can't hide windows): let the window close; main keeps the app in
+            // the tray and opens a new window on request. Windows: just hide it in place.
             self.window.hide();
+            #[cfg(windows)]
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
 
         self.update_popup(&ctx);

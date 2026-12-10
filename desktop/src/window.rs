@@ -64,7 +64,9 @@ impl Window {
     /// Bring the window to the front, or ask `main` to open it again.
     pub fn show(&self) {
         match &*self.ctx.lock().unwrap() {
-            Some(c) if !self.is_hidden() => {
+            // Windows hides the window in place (it stays open), so bring it back the same way.
+            Some(c) if !self.is_hidden() || cfg!(windows) => {
+                self.hidden.store(false, Ordering::Relaxed);
                 c.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 c.send_viewport_cmd(egui::ViewportCommand::Focus);

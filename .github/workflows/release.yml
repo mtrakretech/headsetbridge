@@ -22,11 +22,11 @@ jobs:
           grep -q "^version = \"$v\"" desktop/Cargo.toml
 
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config mingw-w64
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-pc-windows-gnu
 
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
@@ -41,6 +41,11 @@ jobs:
           cargo build --release -p hb-desktop
           mkdir -p dist
           cp target/release/hb-desktop dist/hb-desktop-linux-x86_64
+
+      - name: Windows app
+        run: |
+          cargo build --release -p hb-desktop --target x86_64-pc-windows-gnu
+          cp target/x86_64-pc-windows-gnu/release/hb-desktop.exe dist/hb-desktop-windows-x86_64.exe
 
       - name: Phone app (signed)
         env:

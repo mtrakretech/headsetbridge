@@ -3,7 +3,9 @@
 
 use crate::player::PwPlayer;
 use hb_core::audio::{AudioConfig, LatencyMode};
-use std::collections::{HashMap, VecDeque};
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -187,16 +189,19 @@ fn run(rx: mpsc::Receiver<Alert>) {
 }
 
 /// Notification servers may render a markup subset in the body: phone text is shown as-is.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Desktop notifications over `org.freedesktop.Notifications`. Fails soft without a bus.
+#[cfg(target_os = "linux")]
 struct Notifier {
     conn: Option<zbus::blocking::Connection>,
     ids: std::cell::RefCell<HashMap<String, u32>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Notifier {
     fn connect() -> Self {
         Self { conn: zbus::blocking::Connection::session().ok(), ids: Default::default() }
@@ -236,6 +241,26 @@ impl Notifier {
             &(id,),
         );
     }
+}
+
+/// Windows: toast notifications. Closing an earlier toast isn't supported; it just times out.
+#[cfg(windows)]
+struct Notifier;
+
+#[cfg(windows)]
+impl Notifier {
+    fn connect() -> Self {
+        Notifier
+    }
+
+    fn show(&self, _key: &str, title: &str, body: &str, _urgent: bool) {
+        use tauri_winrt_notification::Toast;
+        if let Err(e) = Toast::new(Toast::POWERSHELL_APP_ID).title(title).text1(body).show() {
+            eprintln!("desktop notification failed: {e}");
+        }
+    }
+
+    fn close(&self, _key: &str) {}
 }
 
 #[cfg(test)]
