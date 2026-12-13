@@ -89,31 +89,52 @@ impl Drop for PcCapture {
     }
 }
 
-fn open_loopback(rate: u32, channels: usize, mut producer: rtrb::Producer<i16>) -> Result<cpal::Stream, String> {
+fn open_loopback(rate: u32, channels: usize, producer: rtrb::Producer<i16>) -> Result<cpal::Stream, String> {
     let dev = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let def = dev.default_output_config().map_err(|e| e.to_string())?;
-    if def.sample_rate().0 != rate {
-        return Err(format!("set Windows sound output to {rate} Hz to share PC sound"));
+    // Loopback must use the device's own mix format; convert to the phone's 48 kHz here.
+    let config = def.config();
+    let src_ch = config.channels as usize;
+    let conv = crate::rate::Downsampler::new(config.sample_rate.0, rate, channels);
+    let err = |e| eprintln!("pc capture: {e}");
+    let stream = match def.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, src_ch, conv, producer, err),
+        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, src_ch, conv, producer, err),
+        cpal::SampleFormat::I32 => build::<i32>(&dev, &config, src_ch, conv, producer, err),
+        f => return Err(format!("unsupported PC sound format {f}")),
     }
-    let src_ch = def.channels() as usize;
-    let config = cpal::StreamConfig { channels: def.channels(), sample_rate: def.sample_rate(), buffer_size: cpal::BufferSize::Default };
-    let stream = dev
-        .build_input_stream(
-            &config,
-            move |data: &[f32], _| {
-                for frame in data.chunks_exact(src_ch) {
-                    for c in 0..channels {
-                        let s = frame[c.min(src_ch - 1)];
-                        let _ = producer.push((s.clamp(-1.0, 1.0) * 32767.0) as i16);
-                    }
-                }
-            },
-            |e| eprintln!("pc capture: {e}"),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
+}
+
+fn build<T: cpal::SizedSample>(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    src_ch: usize,
+    mut conv: crate::rate::Downsampler,
+    mut producer: rtrb::Producer<i16>,
+    err: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    f32: cpal::FromSample<T>,
+{
+    let mut frame = vec![0.0f32; src_ch];
+    dev.build_input_stream(
+        config,
+        move |data: &[T], _| {
+            for f in data.chunks_exact(src_ch) {
+                for (d, &s) in frame.iter_mut().zip(f) {
+                    *d = s.to_sample::<f32>();
+                }
+                conv.push(&frame, |s| {
+                    let _ = producer.push(s);
+                });
+            }
+        },
+        err,
+        None,
+    )
 }
 
 pub fn pc_volume() -> Option<(f32, bool)> {

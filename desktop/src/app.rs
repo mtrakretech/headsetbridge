@@ -220,14 +220,17 @@ fn lan_ips() -> Vec<(String, String)> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !is_virtual_nic(&i.name))
+        .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !i.is_link_local() && !is_virtual_nic(&i.name))
         .map(|i| (i.ip().to_string(), i.name))
         .collect()
 }
 
 /// Container/VM bridges a phone can never reach: listing them only confuses the connect page.
 fn is_virtual_nic(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     ["docker", "br-", "veth", "virbr", "lxc", "lxd", "vmnet", "vboxnet", "podman", "cni", "flannel", "kube"].iter().any(|p| name.starts_with(p))
+        // Windows adapter names: Hyper-V/WSL switches, VirtualBox, VMware, VPN-free loopbacks.
+        || ["vethernet", "virtualbox", "vmware", "hyper-v", "loopback pseudo", "bluetooth network"].iter().any(|p| lower.contains(p))
 }
 
 fn mode_label(m: LatencyMode) -> (&'static str, &'static str) {
@@ -670,6 +673,28 @@ impl App {
                     });
                 });
                 ui.add_space(4.0);
+            }
+            #[cfg(windows)]
+            {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Phone can't find this PC? Windows Firewall may be blocking it. Allow HeadsetBridge \
+                         on Private networks, and set your Wi-Fi to Private (not Public).",
+                    )
+                    .small()
+                    .color(muted()),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Firewall: allowed apps").on_hover_text("Tick HeadsetBridge under Private").clicked() {
+                        let _ = std::process::Command::new("control.exe")
+                            .args(["/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps"])
+                            .spawn();
+                    }
+                    if ui.button("Wi-Fi: make Private").on_hover_text("Open the network profile setting").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:network-status").spawn();
+                    }
+                });
             }
         });
     }

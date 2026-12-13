@@ -1,16 +1,22 @@
 //! Windows: one WASAPI output stream (via cpal) per phone, fed from a lock-free ring buffer.
-//! Same interface as the Linux PipeWire player. Follows the default output device.
+//! Same interface as the Linux PipeWire player. The stream is opened in the device's own mix
+//! format (any rate, any channel count, f32/i16) with the phone audio converted to it, and it
+//! moves to the new default device when headphones are plugged in or the old one goes away.
 
+use crate::rate::Upsampler;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use hb_core::audio::AudioConfig;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Ring capacity: 500 ms of stereo audio.
 const RING_MS: usize = 500;
 /// Typical WASAPI shared-mode period (10 ms).
 const PERIOD_US: u64 = 10_000;
+/// How often the default output device is checked for a change.
+const DEVICE_POLL: Duration = Duration::from_secs(2);
 
 pub struct PwPlayer {
     producer: Option<rtrb::Producer<i16>>,
@@ -36,18 +42,7 @@ impl PwPlayer {
         // cpal streams aren't Send on Windows: own the stream on its own thread.
         let thread = std::thread::Builder::new()
             .name(format!("out-{node_name}"))
-            .spawn(move || match open_stream(rate, channels, consumer, vol) {
-                Ok(stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    while !q.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
-            })
+            .spawn(move || run_output(rate, channels, consumer, vol, q, ready_tx))
             .map_err(|e| e.to_string())?;
         ready_rx.recv().map_err(|e| e.to_string())??;
         Ok(Self { producer: Some(producer), capacity, channels, rate, volume, quit, thread: Some(thread) })
@@ -89,31 +84,123 @@ impl Drop for PwPlayer {
     }
 }
 
-fn open_stream(rate: u32, channels: usize, mut consumer: rtrb::Consumer<i16>, volume: Arc<AtomicU32>) -> Result<cpal::Stream, String> {
+fn default_name(host: &cpal::Host) -> Option<String> {
+    host.default_output_device().and_then(|d| d.name().ok())
+}
+
+/// Owns the output stream: opens it on the default device, then reopens it whenever the
+/// default device changes or the stream reports an error (device unplugged, format change).
+fn run_output(
+    rate: u32,
+    channels: usize,
+    consumer: rtrb::Consumer<i16>,
+    volume: Arc<AtomicU32>,
+    quit: Arc<AtomicBool>,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
+) {
     let host = cpal::default_host();
-    let dev = host.default_output_device().ok_or("no audio output device")?;
-    let config = cpal::StreamConfig { channels: channels as u16, sample_rate: cpal::SampleRate(rate), buffer_size: cpal::BufferSize::Default };
-    let mut limiter = hb_core::audio::Limiter::new(rate, channels);
-    let mut buf: Vec<i16> = Vec::with_capacity(rate as usize * channels / 10);
-    let stream = dev
-        .build_output_stream(
-            &config,
-            move |out: &mut [f32], _| {
-                let v = f32::from_bits(volume.load(Ordering::Relaxed));
-                let n = out.len().min(consumer.slots());
-                buf.clear();
-                if let Ok(chunk) = consumer.read_chunk(n) {
-                    buf.extend(chunk);
+    let consumer = Arc::new(Mutex::new(consumer));
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut ready = Some(ready);
+    let mut stream: Option<cpal::Stream> = None;
+    let mut device: Option<String> = None;
+    let mut last_check = Instant::now();
+    while !quit.load(Ordering::Relaxed) {
+        let due = last_check.elapsed() >= DEVICE_POLL;
+        if due {
+            last_check = Instant::now();
+        }
+        let moved = due && stream.is_some() && default_name(&host) != device;
+        if stream.is_none() || moved || broken.swap(false, Ordering::Relaxed) {
+            drop(stream.take());
+            device = default_name(&host);
+            match open_stream(&host, rate, channels, consumer.clone(), volume.clone(), broken.clone()) {
+                Ok(s) => {
+                    stream = Some(s);
+                    if let Some(r) = ready.take() {
+                        let _ = r.send(Ok(()));
+                    }
                 }
-                limiter.process(&mut buf, v);
-                for (i, o) in out.iter_mut().enumerate() {
-                    *o = buf.get(i).map_or(0.0, |&s| s as f32 / 32768.0);
+                Err(e) => {
+                    // First open failing is reported to the caller; later failures (no device
+                    // right now) are retried on the next poll.
+                    if let Some(r) = ready.take() {
+                        let _ = r.send(Err(e));
+                        return;
+                    }
+                    eprintln!("audio output: {e}");
+                    std::thread::sleep(DEVICE_POLL);
+                    continue;
                 }
-            },
-            |e| eprintln!("audio output: {e}"),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn open_stream(
+    host: &cpal::Host,
+    rate: u32,
+    channels: usize,
+    consumer: Arc<Mutex<rtrb::Consumer<i16>>>,
+    volume: Arc<AtomicU32>,
+    broken: Arc<AtomicBool>,
+) -> Result<cpal::Stream, String> {
+    let dev = host.default_output_device().ok_or("no audio output device (plug in speakers or headphones)")?;
+    let def = dev.default_output_config().map_err(|e| format!("audio output device: {e}"))?;
+    let config: cpal::StreamConfig = def.config();
+    let err = move |e: cpal::StreamError| {
+        eprintln!("audio output: {e}");
+        broken.store(true, Ordering::Relaxed);
+    };
+    let stream = match def.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, rate, channels, consumer, volume, err),
+        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, rate, channels, consumer, volume, err),
+        cpal::SampleFormat::I32 => build::<i32>(&dev, &config, rate, channels, consumer, volume, err),
+        cpal::SampleFormat::U16 => build::<u16>(&dev, &config, rate, channels, consumer, volume, err),
+        f => return Err(format!("unsupported audio output format {f}")),
+    }
+    .map_err(|e| format!("couldn't open audio output: {e}"))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
+}
+
+fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    rate: u32,
+    channels: usize,
+    consumer: Arc<Mutex<rtrb::Consumer<i16>>>,
+    volume: Arc<AtomicU32>,
+    err: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    let out_ch = config.channels as usize;
+    let mut conv = Upsampler::new(rate, channels, config.sample_rate.0);
+    let mut limiter = hb_core::audio::Limiter::new(rate, channels);
+    let mut buf: Vec<i16> = Vec::with_capacity(rate as usize * channels / 10);
+    let mut mix: Vec<f32> = Vec::new();
+    dev.build_output_stream(
+        config,
+        move |out: &mut [T], _| {
+            let v = f32::from_bits(volume.load(Ordering::Relaxed));
+            let frames = out.len() / out_ch.max(1);
+            let want = conv.needed(frames) * channels;
+            buf.clear();
+            if let Ok(mut c) = consumer.try_lock() {
+                let n = want.min(c.slots());
+                if let Ok(chunk) = c.read_chunk(n) {
+                    buf.extend(chunk);
+                }
+            }
+            limiter.process(&mut buf, v);
+            mix.clear();
+            mix.resize(out.len(), 0.0);
+            conv.process(&buf, &mut mix, out_ch);
+            for (o, &m) in out.iter_mut().zip(&mix) {
+                *o = T::from_sample(m);
+            }
+        },
+        err,
+        None,
+    )
 }

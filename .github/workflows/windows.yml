@@ -1,0 +1,39 @@
+name: Windows
+
+# Builds and tests the PC app on a real Windows machine, then starts it once headless to make
+# sure it runs (audio stack, network, single-instance) without crashing.
+on:
+  push:
+    paths: ["desktop/**", "core/**", "Cargo.*", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["desktop/**", "core/**", "Cargo.*", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --release -p hb-desktop -p hb-core
+      - name: Build
+        run: cargo build --release -p hb-desktop
+      - name: Smoke test (headless start)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target\release\hb-desktop.exe -ArgumentList "--headless" -PassThru -RedirectStandardError err.txt
+          Start-Sleep -Seconds 8
+          Get-Content err.txt
+          if ($p.HasExited) { Write-Error "app exited early with code $($p.ExitCode)"; exit 1 }
+          if (-not (Select-String -Path err.txt -Pattern "listening on UDP" -Quiet)) { Write-Error "app did not start listening"; exit 1 }
+          # A second copy must notice the first and exit at once.
+          $q = Start-Process -FilePath target\release\hb-desktop.exe -ArgumentList "--headless" -PassThru -Wait -RedirectStandardError err2.txt
+          Get-Content err2.txt
+          if (-not (Select-String -Path err2.txt -Pattern "already running" -Quiet)) { Write-Error "second copy did not detect the first"; exit 1 }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hb-desktop-windows-x86_64
+          path: target/release/hb-desktop.exe

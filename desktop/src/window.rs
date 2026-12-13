@@ -84,6 +84,8 @@ impl Window {
         self.quitting.store(true, Ordering::Relaxed);
         if let Some(c) = &*self.ctx.lock().unwrap() {
             c.send_viewport_cmd(egui::ViewportCommand::Close);
+            // A hidden window doesn't redraw by itself; wake it so the Close is handled.
+            c.request_repaint();
         }
         self.wake.notify_all();
     }

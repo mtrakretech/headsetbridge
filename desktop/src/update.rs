@@ -138,6 +138,13 @@ pub fn apply_and_restart() -> Result<(), String> {
     restart()
 }
 
+/// Removes the previous exe that `apply_and_restart` moved aside on Windows.
+pub fn cleanup_after_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
+}
+
 /// Starts the (new) binary and exits this one.
 pub fn restart() -> ! {
     crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
