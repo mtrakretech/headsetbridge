@@ -60,6 +60,8 @@ pub enum ReceiverEvent {
     SeekTo { fp: Fingerprint, position_ms: u64 },
     /// Always within 0.0..=1.0.
     SetPcVolume { fp: Fingerprint, level: f32 },
+    /// The phone's "pause the PC while I play" choice.
+    PausePcMedia { fp: Fingerprint, on: bool },
 }
 
 struct Inner {
@@ -279,6 +281,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::RequestPcAudio { on }) => {
                     let _ = inner.events.send(ReceiverEvent::RequestPcAudio { fp, on }).await;
+                }
+                Some(ControlMsg::PausePcMedia { on }) => {
+                    let _ = inner.events.send(ReceiverEvent::PausePcMedia { fp, on }).await;
                 }
                 Some(ControlMsg::SeekTo { position_ms }) => {
                     let _ = inner.events.send(ReceiverEvent::SeekTo { fp, position_ms }).await;

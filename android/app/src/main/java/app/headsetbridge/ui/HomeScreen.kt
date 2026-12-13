@@ -287,6 +287,7 @@ private fun SettingsTab() {
     val forward by s.forwardNotifications.collectAsStateWithLifecycle()
     val pauseOnPc by s.pauseWhenPcPlays.collectAsStateWithLifecycle()
     val autoConnect by s.autoConnect.collectAsStateWithLifecycle()
+    val pausePc by s.pausePcWhilePlaying.collectAsStateWithLifecycle()
     val mode by s.latencyMode.collectAsStateWithLifecycle()
     // Re-check special accesses whenever the user comes back from system settings.
     var resumes by remember { mutableIntStateOf(0) }
@@ -325,6 +326,7 @@ private fun SettingsTab() {
     }
 
     Section("Smart pause") {
+        ToggleRow("Pause the PC when the phone plays", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
         ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
         ToggleRow("Reconnect automatically", "Finds your paired PC again, even after its address changes.", autoConnect) { s.setAutoConnect(it) }
     }

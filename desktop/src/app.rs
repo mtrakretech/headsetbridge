@@ -510,7 +510,7 @@ impl App {
         }
         if settings.pause_pc_media && !snap.media_control {
             ui.add_space(8.0);
-            ui.label(RichText::new("Auto-pause is unavailable: no media-player connection (D-Bus).").small().color(muted()));
+            ui.label(RichText::new("Auto-pause is unavailable: this PC's media players can't be reached.").small().color(muted()));
         }
     }
 
@@ -879,7 +879,7 @@ impl App {
                 ui,
                 &mut s.pause_pc_media,
                 "Pause PC media while a phone plays",
-                if snap.media_control { "Music and videos on this PC pause, then resume 3 s after the phone goes quiet." } else { "Unavailable: media players can't be reached over D-Bus." },
+                if snap.media_control { "Music and videos on this PC pause, then resume 3 s after the phone goes quiet." } else { "Unavailable: this PC's media players can't be reached." },
             );
             toggle_row(ui, &mut s.pause_phone_when_pc_plays, "Pause phone media while the PC plays", "When you start something on this PC, the phone's music or video pauses.");
         });

@@ -62,6 +62,8 @@ pub struct PhoneView {
     pub now_playing: Option<NowPlaying>,
     /// This phone is receiving the PC's sound (its own stream is muted here meanwhile).
     pub receiving_pc: bool,
+    /// The phone's own "pause the PC while I play" setting (on unless the phone says off).
+    pub pause_pc: bool,
 }
 
 impl PhoneView {
@@ -79,6 +81,7 @@ impl PhoneView {
             battery: None,
             now_playing: None,
             receiving_pc: false,
+            pause_pc: true,
         }
     }
 
@@ -391,6 +394,11 @@ async fn run(
                     ReceiverEvent::NowPlaying { fp, app, title, artist, playing } => {
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.now_playing = (!title.is_empty() || playing).then_some(NowPlaying { app, title, artist, playing });
+                        }
+                    }
+                    ReceiverEvent::PausePcMedia { fp, on } => {
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.pause_pc = on;
                         }
                     }
                     ReceiverEvent::Battery { fp, percent, charging } => {

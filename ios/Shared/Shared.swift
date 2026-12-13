@@ -75,6 +75,11 @@ enum Shared {
         get { defaults.object(forKey: "headsetOnly") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "headsetOnly") }
     }
+    /// Pause the PC's own music and videos while the iPhone's sound plays on it.
+    static var pausePc: Bool {
+        get { defaults.object(forKey: "pausePc") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "pausePc") }
+    }
     /// The iPhone volume before we turned it down, restored when the broadcast ends.
     static var savedVolume: Float {
         get { defaults.object(forKey: "savedVolume") as? Float ?? -1 }

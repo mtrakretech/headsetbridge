@@ -20,6 +20,7 @@ final class Model: NSObject, ObservableObject {
     @Published var level: Float = 0
     @Published var rtt: Float = 0
     @Published var live = false
+    @Published var speakerVolume: Float = 0
     @Published var pcSound = false
     @Published var volume: Float = Shared.volume { didSet { Shared.volume = volume; sender?.setRemoteVolume(volume: volume) } }
     @Published var muted: Bool = Shared.muted { didSet { Shared.muted = muted; sender?.setRemoteMute(muted: muted) } }
@@ -36,6 +37,7 @@ final class Model: NSObject, ObservableObject {
     @Published var pcMuted = false
     @Published var mode: Int = Shared.mode { didSet { Shared.mode = mode } }
     @Published var headsetOnly: Bool = Shared.headsetOnly { didSet { Shared.headsetOnly = headsetOnly } }
+    @Published var pausePc: Bool = Shared.pausePc { didSet { Shared.pausePc = pausePc; sender?.setPausePcMedia(on: pausePc) } }
     @Published var autoReconnect: Bool = UserDefaults.standard.object(forKey: "autoReconnect") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
     }
@@ -81,6 +83,7 @@ final class Model: NSObject, ObservableObject {
                 sender?.battery(percent: UInt8(lvl * 100), charging: st == .charging || st == .full)
             }
         }
+        speakerVolume = AVAudioSession.sharedInstance().outputVolume
         level = live ? Shared.liveLevel : (sender?.level() ?? 0)
         rtt = live ? Shared.liveRtt : (sender?.stats().rttMs ?? 0)
     }
@@ -186,6 +189,7 @@ final class Model: NSObject, ObservableObject {
             Shared.fingerprint = fp
             sender?.setRemoteVolume(volume: volume)
             sender?.setRemoteMute(muted: muted)
+            if !pausePc { sender?.setPausePcMedia(on: false) }
             if pcSound { sender?.requestPcAudio(on: true) }
         }
     }
@@ -314,9 +318,12 @@ private final class Listener: HbListener, @unchecked Sendable {
 /// sound at full level, so the headset is unaffected), and put back afterwards.
 @MainActor
 enum SystemVolume {
+    // Must sit inside the window and be laid out, or iOS ignores the slider: a 1-point,
+    // nearly transparent view in the top-left corner.
     private static let view: MPVolumeView = {
-        let v = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 10, height: 10))
-        v.alpha = 0.01
+        let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        v.alpha = 0.0001
+        v.isUserInteractionEnabled = false
         return v
     }()
     private static var slider: UISlider? { view.subviews.compactMap { $0 as? UISlider }.first }
@@ -327,10 +334,13 @@ enum SystemVolume {
         w.addSubview(view)
     }
 
+    /// The iPhone's speaker volume right now (0–1).
+    static var current: Float { AVAudioSession.sharedInstance().outputVolume }
+
     static func silence() {
         attach()
-        let now = AVAudioSession.sharedInstance().outputVolume
-        if now > 0 { Shared.savedVolume = now }
+        let now = current
+        if now > 0 && Shared.savedVolume < 0 { Shared.savedVolume = now }
         set(0)
     }
 
@@ -342,8 +352,16 @@ enum SystemVolume {
         set(v)
     }
 
+    // Tried a few times: right after the view joins the window its slider isn't ready yet.
     private static func set(_ v: Float) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { slider?.value = v }
+        for delay in [0.05, 0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard let s = slider, abs(current - v) > 0.01 else { return }
+                s.setValue(v, animated: false)
+                s.sendActions(for: .valueChanged)
+                s.sendActions(for: .touchUpInside)
+            }
+        }
     }
 }
 
