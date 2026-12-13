@@ -898,6 +898,12 @@ impl App {
                 "Silence this PC while a phone plays its sound",
                 "The PC's speakers or headset go quiet; restored when sharing stops or the app quits.",
             );
+            toggle_row(
+                ui,
+                &mut s.share_pc_on_connect,
+                "Send PC sound automatically when a phone connects",
+                "Off: PC sound stays off after connecting until you turn it on from the phone card, tray or phone.",
+            );
         });
 
         section(ui, "New phones", |ui| {
