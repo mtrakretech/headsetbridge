@@ -1,0 +1,176 @@
+import ReplayKit
+import SwiftUI
+
+@main
+struct HeadsetBridgeApp: App {
+    @StateObject private var model = Model()
+    var body: some Scene {
+        WindowGroup {
+            TabView {
+                StreamTab().tabItem { Label("Stream", systemImage: "waveform") }
+                PcsTab().tabItem { Label("PCs", systemImage: "desktopcomputer") }
+                SettingsTab().tabItem { Label("Settings", systemImage: "gearshape") }
+            }
+            .environmentObject(model)
+            .onAppear {
+                model.startDiscovery()
+                model.reconnect()
+            }
+        }
+    }
+}
+
+/// Apple's "Start Broadcast" button, preset to our extension (only shows our app's sound option).
+struct BroadcastButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
+        let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
+        v.preferredExtension = Shared.broadcastId
+        v.showsMicrophoneButton = false
+        if let b = v.subviews.compactMap({ $0 as? UIButton }).first {
+            b.imageView?.tintColor = .white
+            b.setImage(UIImage(systemName: "headphones.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 72)), for: .normal)
+        }
+        return v
+    }
+    func updateUIView(_ v: RPSystemBroadcastPickerView, context: Context) {}
+}
+
+struct SoundWave: View {
+    let level: Float
+    @State private var bars = Array(repeating: CGFloat(0.05), count: 32)
+    private let tick = Timer.publish(every: 0.06, on: .main, in: .common).autoconnect()
+    var body: some View {
+        HStack(alignment: .center, spacing: 3) {
+            ForEach(bars.indices, id: \.self) { i in
+                Capsule().fill(Color.accentColor.opacity(0.85)).frame(width: 4, height: 6 + bars[i] * 54)
+            }
+        }
+        .frame(height: 60)
+        .onReceive(tick) { _ in
+            bars.removeFirst()
+            let l = CGFloat(min(1, level * 1.6))
+            bars.append(l < 0.01 ? 0.03 : l * CGFloat.random(in: 0.45...1))
+        }
+        .animation(.linear(duration: 0.06), value: bars)
+    }
+}
+
+struct StreamTab: View {
+    @EnvironmentObject var m: Model
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            if m.live { SoundWave(level: m.level) }
+            ZStack {
+                Circle().fill(m.live ? Color.green : Color.accentColor).frame(width: 150, height: 150)
+                BroadcastButton().frame(width: 96, height: 96)
+            }
+            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
+            HStack {
+                if m.connected { Chip(text: "Wi-Fi") }
+                if m.rtt > 0 { Chip(text: String(format: "%.0f ms", m.rtt)) }
+                if m.muted { Chip(text: "Muted on PC") }
+                if m.pcSound { Chip(text: "PC sound on iPhone") }
+            }
+            Spacer()
+        }
+        .padding()
+    }
+    var title: String {
+        if m.live { return "Playing on \(m.pcName ?? "your PC")" }
+        if m.pcName == nil { return "Pick your PC first" }
+        return "Tap to send your sound"
+    }
+    var subtitle: String {
+        if m.live { return "Tap the button again, then Stop Broadcast, to end." }
+        if m.pcName == nil { return "Go to the PCs tab and choose the computer running HeadsetBridge." }
+        return "Tap the button, then Start Broadcast. Only sound is sent, never your screen."
+    }
+}
+
+struct Chip: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+    }
+}
+
+struct PcsTab: View {
+    @EnvironmentObject var m: Model
+    @State private var ip = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                if let name = m.pcName {
+                    Section("Your PC") {
+                        HStack {
+                            Text(name).font(.headline)
+                            Spacer()
+                            Text(statusText).foregroundStyle(.secondary)
+                        }
+                        if case .awaitingApproval(let code) = m.state {
+                            Text("On your PC, approve this iPhone. Code: \(code)").font(.title3.monospaced())
+                        }
+                        Button("Forget this PC", role: .destructive) { m.forget() }
+                    }
+                }
+                Section("PCs on this Wi-Fi") {
+                    if m.found.isEmpty { Text("Looking… make sure HeadsetBridge runs on your PC.").foregroundStyle(.secondary) }
+                    ForEach(m.found) { pc in
+                        Button { m.connect(pc) } label: {
+                            HStack { Image(systemName: "desktopcomputer"); Text(pc.name); Spacer(); Text(pc.host).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                Section("Connect by IP") {
+                    TextField("192.168.1.20", text: $ip).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                    Button("Connect") { m.connectByIp(ip) }.disabled(ip.isEmpty)
+                }
+                if let e = m.error { Text(e).foregroundStyle(.red) }
+            }
+            .navigationTitle("PCs")
+            .refreshable { m.startDiscovery() }
+        }
+    }
+    var statusText: String {
+        switch m.state {
+        case .idle: return "Not connected"
+        case .connecting: return "Connecting…"
+        case .awaitingApproval: return "Waiting for approval"
+        case .connected: return "Connected"
+        case .disconnected: return "Offline"
+        case .rejected: return "Refused by the PC"
+        }
+    }
+}
+
+struct SettingsTab: View {
+    @EnvironmentObject var m: Model
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Sound on the PC") {
+                    VStack(alignment: .leading) {
+                        Text("Volume \(Int((m.volume * 100).rounded()))%")
+                        Slider(value: $m.volume, in: 0...4, step: 0.05)
+                    }
+                    Toggle("Mute", isOn: $m.muted)
+                }
+                Section {
+                    Toggle("PC sound on iPhone", isOn: Binding(get: { m.pcSound }, set: { m.setPcSound($0) }))
+                        .disabled(!m.connected)
+                } footer: { Text("Plays your PC's sound through the iPhone, also with the app in the background.") }
+                Section("Updates") {
+                    Text("New versions arrive through TestFlight automatically.")
+                    Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
+                }
+                Section("About") {
+                    LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+}

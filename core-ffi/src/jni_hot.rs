@@ -7,7 +7,7 @@ use jni_sys::{JNIEnv, jclass, jint, jlong, jobject};
 const CHANNELS: usize = 2;
 
 /// # Safety
-/// Called by the JVM. `handle` must come from `HbSender.handle()` of a live HbSender and
+/// Called by the JVM. `handle` must come from `HbSender.native_handle()` of a live HbSender and
 /// `buf` must be a direct ByteBuffer holding at least `frames * 4` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_app_headsetbridge_core_NativeAudio_pushPcm(

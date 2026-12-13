@@ -31,8 +31,7 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner already has the Android SDK (ANDROID_HOME); setup-android broke on it.
       - name: Tests
         run: cargo test --release --workspace
 
@@ -53,6 +52,7 @@ jobs:
           HB_KEYSTORE_PASSWORD: ${{ secrets.HB_KEYSTORE_PASSWORD }}
           HB_KEY_ALIAS: headsetbridge
         run: |
+          if [ -z "$HB_KEYSTORE_B64" ]; then echo "No signing key secret: skipping the APK"; exit 0; fi
           cargo install cargo-ndk --locked
           echo "$HB_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           export HB_KEYSTORE="$RUNNER_TEMP/release.jks"
@@ -64,4 +64,10 @@ jobs:
 
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "HeadsetBridge $GITHUB_REF_NAME" --generate-notes
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release exists (published from a PC): adding any missing files"
+            gh release upload "$GITHUB_REF_NAME" dist/hb-desktop-windows-x86_64.exe 2>/dev/null || true
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "HeadsetBridge $GITHUB_REF_NAME" --generate-notes

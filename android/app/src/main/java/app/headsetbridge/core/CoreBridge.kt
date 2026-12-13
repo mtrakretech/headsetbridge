@@ -210,7 +210,7 @@ object CoreBridge {
         _state.value = ConnState.Idle
     }
 
-    fun handle(): Long = sender.handle().toLong()
+    fun handle(): Long = sender.nativeHandle().toLong()
 
     fun startStream() {
         sender.startStream(settings.latencyMode.value)
