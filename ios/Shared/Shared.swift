@@ -55,7 +55,31 @@ enum Shared {
         get { defaults.double(forKey: "liveAt") }
         set { defaults.set(newValue, forKey: "liveAt") }
     }
-    static var isLive: Bool { Date().timeIntervalSince1970 - liveAt < 2 }
+    /// Set by the extension from Start Broadcast until it ends. The extension also refreshes
+    /// liveAt every half second, even in silence, so the app never mistakes a quiet moment
+    /// for the end of the broadcast (that used to make the app and the extension fight over
+    /// the connection: "connected", then "can't connect", then reconnect).
+    static var broadcasting: Bool {
+        get { defaults.bool(forKey: "broadcasting") }
+        set { defaults.set(newValue, forKey: "broadcasting") }
+    }
+    static var isLive: Bool { broadcasting && Date().timeIntervalSince1970 - liveAt < 6 }
+
+    /// Stream mode: 0 low latency, 1 balanced, 2 stable (for weak Wi-Fi).
+    static var mode: Int {
+        get { defaults.object(forKey: "mode") as? Int ?? 1 }
+        set { defaults.set(newValue, forKey: "mode") }
+    }
+    /// Turn the iPhone's own speaker down while streaming, so sound comes only from the headset.
+    static var headsetOnly: Bool {
+        get { defaults.object(forKey: "headsetOnly") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "headsetOnly") }
+    }
+    /// The iPhone volume before we turned it down, restored when the broadcast ends.
+    static var savedVolume: Float {
+        get { defaults.object(forKey: "savedVolume") as? Float ?? -1 }
+        set { defaults.set(newValue, forKey: "savedVolume") }
+    }
 }
 
 extension UInt16 {
