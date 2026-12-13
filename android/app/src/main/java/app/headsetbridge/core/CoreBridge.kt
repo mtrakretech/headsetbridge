@@ -41,6 +41,26 @@ object CoreBridge {
 
     private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
     val state: StateFlow<ConnState> = _state
+    private val _shownState = MutableStateFlow<ConnState>(ConnState.Idle)
+    /**
+     * [state] for the screen: a link that blips (Wi-Fi power save, a lost packet burst) and
+     * comes back within a few seconds keeps showing "Connected" instead of flickering.
+     */
+    val shownState: StateFlow<ConnState> = _shownState
+    private var graceJob: kotlinx.coroutines.Job? = null
+    private fun showState(s: ConnState) {
+        val wasConnected = _shownState.value is ConnState.Connected
+        val blip = s is ConnState.Connecting || s is ConnState.Disconnected
+        graceJob?.cancel()
+        if (wasConnected && blip) {
+            graceJob = scope.launch {
+                kotlinx.coroutines.delay(4000)
+                _shownState.value = _state.value
+            }
+        } else {
+            _shownState.value = s
+        }
+    }
     private val _streaming = MutableStateFlow(false)
     val streaming: StateFlow<Boolean> = _streaming
     private val _pcPlaying = MutableStateFlow(false)
@@ -96,6 +116,7 @@ object CoreBridge {
         sender.setListener(object : HbListener {
             override fun onStateChanged(state: ConnState) {
                 _state.value = state
+                showState(state)
                 if (state is ConnState.Connected) {
                     sender.serverFingerprintHex()?.let { fp ->
                         if (store.load()?.fingerprintHex != fp) {
@@ -160,7 +181,11 @@ object CoreBridge {
                 val match = list.firstOrNull { it.fp == saved.fingerprintHex } ?: return@collect
                 _pcName.value = match.name
                 val needsReconnect = match.host != saved.host || match.port != saved.port
-                if (needsReconnect && settings.autoConnect.value) {
+                // Never tear down a working link: a PC with several addresses (Wi-Fi + Ethernet,
+                // VPN, Docker) is announced under each in turn, which used to reconnect in a loop.
+                val healthy = _state.value is ConnState.Connected || _state.value is ConnState.AwaitingApproval ||
+                    _state.value is ConnState.Connecting
+                if (needsReconnect && !healthy && settings.autoConnect.value) {
                     store.updateAddress(match.host, match.port)
                     _saved.value = store.load()
                     connectSaved()
@@ -196,6 +221,8 @@ object CoreBridge {
     /** Connect to a PC found on the network; keeps the pin if it is the paired PC. */
     fun connect(pc: FoundPc) {
         val saved = store.load()
+        // Tapping the PC we are already connected to must not drop the connection.
+        if (saved?.fingerprintHex == pc.fp && _state.value is ConnState.Connected) return
         if (saved?.fingerprintHex == pc.fp) store.updateAddress(pc.host, pc.port) else store.save(PairedPc(pc.host, pc.port, null))
         _saved.value = store.load()
         _pcName.value = pc.name
@@ -208,6 +235,7 @@ object CoreBridge {
         _saved.value = null
         _pcName.value = null
         _state.value = ConnState.Idle
+        showState(ConnState.Idle)
     }
 
     fun handle(): Long = sender.nativeHandle().toLong()
