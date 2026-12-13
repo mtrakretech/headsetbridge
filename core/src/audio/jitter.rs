@@ -17,6 +17,11 @@ pub enum Pop {
 }
 
 const SUSTAIN_US: u64 = 500_000;
+/// Window for the fastest recent transit (the "no queueing" baseline). Two halves so clock
+/// drift between phone and PC can't make the baseline stale.
+const BASE_BLOCK_US: u64 = 2_000_000;
+/// How long a delay spike keeps the target raised before it starts to relax.
+const PEAK_HOLD_US: u64 = 8_000_000;
 
 pub struct JitterBuffer {
     frame_ms: u32,
@@ -30,6 +35,15 @@ pub struct JitterBuffer {
     last_transit: Option<i64>,
     high_since: Option<u64>,
     low_since: Option<u64>,
+    /// Fastest transit in the current and previous block (us), and when the block began.
+    base_cur: Option<i64>,
+    base_prev: Option<i64>,
+    block_start: u64,
+    /// Largest recent queueing delay over the baseline (us). Wi-Fi power save and
+    /// retransmits deliver audio in bursts 50-300 ms apart; the mean jitter hides that,
+    /// so the target also covers the worst recent spike.
+    peak_us: f64,
+    peak_at: u64,
 }
 
 impl JitterBuffer {
@@ -45,6 +59,30 @@ impl JitterBuffer {
             last_transit: None,
             high_since: None,
             low_since: None,
+            base_cur: None,
+            base_prev: None,
+            block_start: 0,
+            peak_us: 0.0,
+            peak_at: 0,
+        }
+    }
+
+    fn track_spike(&mut self, transit: i64, arrival_us: u64) {
+        if self.base_cur.is_none() || arrival_us.saturating_sub(self.block_start) >= BASE_BLOCK_US {
+            self.base_prev = self.base_cur;
+            self.base_cur = None;
+            self.block_start = arrival_us;
+        }
+        let cur = self.base_cur.map_or(transit, |b| b.min(transit));
+        self.base_cur = Some(cur);
+        let base = self.base_prev.map_or(cur, |p| p.min(cur));
+        let delay = (transit - base).max(0) as f64;
+        if delay >= self.peak_us {
+            self.peak_us = delay;
+            self.peak_at = arrival_us;
+        } else if arrival_us.saturating_sub(self.peak_at) > PEAK_HOLD_US {
+            // Relax slowly (about halving every ~2 s at 100 packets/s).
+            self.peak_us -= (self.peak_us - delay) / 256.0;
         }
     }
 
@@ -55,6 +93,7 @@ impl JitterBuffer {
             self.jitter_us += (d - self.jitter_us) / 16.0;
         }
         self.last_transit = Some(transit);
+        self.track_spike(transit, arrival_us);
         if let Some(next) = self.next_seq {
             if pkt.seq < next {
                 return; // too late, already played or skipped
@@ -64,7 +103,9 @@ impl JitterBuffer {
     }
 
     pub fn target_ms(&self) -> u32 {
-        let t = 3.0 * self.jitter_us / 1000.0 + self.frame_ms as f64;
+        let mean = 3.0 * self.jitter_us / 1000.0;
+        let spike = self.peak_us / 1000.0;
+        let t = mean.max(spike) + self.frame_ms as f64;
         (t.round() as u32).clamp(self.min_target_ms, self.max_target_ms)
     }
 
@@ -287,8 +328,64 @@ mod tests {
         let mut jb = balanced();
         let mut rng = Rng(0x9E3779B97F4A7C15);
         run_with_jitter(&mut jb, &mut rng, 1000, 20_000.0, 0);
-        run_with_jitter(&mut jb, &mut rng, 1000, 0.0, 1000);
+        run_with_jitter(&mut jb, &mut rng, 3000, 0.0, 1000);
         assert_eq!(jb.target_ms(), 20);
+    }
+
+    /// Wi-Fi power save: packets arrive in bursts every 120 ms. After the first burst the
+    /// buffer must stop cutting out (before this fix it underran on every burst).
+    #[test]
+    fn power_save_bursts_stop_cutting() {
+        let mut jb = JitterBuffer::new(10, 30, 250);
+        let burst = 120_000u64;
+        let mut underruns_late = 0;
+        let mut next = 0u32;
+        for k in 0..6000u64 {
+            let now = k * F;
+            // A packet captured at seq*F arrives at the next burst boundary.
+            loop {
+                let cap = next as u64 * F;
+                let arrival = (cap / burst + 1) * burst;
+                if arrival > now {
+                    break;
+                }
+                jb.push(pkt(next), arrival);
+                next += 1;
+            }
+            let p = jb.pop(now);
+            if k > 500 && matches!(p, Pop::Underrun | Pop::Missing) {
+                underruns_late += 1;
+            }
+        }
+        assert!(underruns_late <= 2, "{underruns_late} gaps after warm-up");
+        assert!(jb.target_ms() <= 160, "target {}", jb.target_ms());
+    }
+
+    /// Occasional 150 ms stall (retransmit / channel scan) every 3 s on an otherwise clean
+    /// link. The mean jitter barely moves, so only the spike tracker keeps audio unbroken.
+    #[test]
+    fn rare_stalls_do_not_cut_out_repeatedly() {
+        let mut jb = JitterBuffer::new(10, 20, 250);
+        let mut gaps_late = 0;
+        let mut next = 0u32;
+        for k in 0..3000u64 {
+            let now = k * F;
+            loop {
+                let cap = next as u64 * F;
+                let in_stall = cap % 3_000_000 >= 1_000_000 && cap % 3_000_000 < 1_150_000;
+                let arrival = if in_stall { cap - cap % 3_000_000 + 1_150_000 } else { cap } + 2_000;
+                if arrival > now {
+                    break;
+                }
+                jb.push(pkt(next), arrival);
+                next += 1;
+            }
+            let p = jb.pop(now);
+            if k > 600 && matches!(p, Pop::Underrun | Pop::Missing) {
+                gaps_late += 1;
+            }
+        }
+        assert!(gaps_late <= 3, "{gaps_late} gaps after the first stall");
     }
 
     /// Sender clock runs at `ratio` x receiver clock for one simulated hour.

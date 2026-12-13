@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// How much decoded audio we keep queued for PipeWire.
-const RING_TARGET_MS: f32 = 10.0;
+/// 20 ms: a 10 ms ring underran whenever the OS delayed this thread by one tick.
+const RING_TARGET_MS: f32 = 20.0;
 /// A phone counts as playing if a packet arrived this recently (its silence gate stops sending).
 const PLAYING_WINDOW: Duration = Duration::from_millis(700);
 const TICK: Duration = Duration::from_millis(2);
@@ -30,9 +31,11 @@ const SAVE_EVERY: Duration = Duration::from_millis(500);
 
 pub fn jitter_bounds(mode: LatencyMode) -> (u32, u32) {
     match mode {
-        LatencyMode::Low => (10, 30),
-        LatencyMode::Balanced => (20, 60),
-        LatencyMode::Stable => (60, 200),
+        // Upper bounds cover Wi-Fi power-save bursts (100-300 ms). The buffer only grows
+        // that far when the network really stalls; on a clean link it stays at the minimum.
+        LatencyMode::Low => (10, 80),
+        LatencyMode::Balanced => (20, 250),
+        LatencyMode::Stable => (60, 400),
     }
 }
 

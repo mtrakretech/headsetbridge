@@ -150,7 +150,7 @@ object CoreBridge {
                         PcStreamPolicy.AcceptFromPc -> settings.setPcAudio(true)
                         PcStreamPolicy.Play -> {}
                     }
-                    PcAudioPlayer.start(handle())
+                    PcAudioPlayer.start(handle(), appContext)
                 } else {
                     PcAudioPlayer.stop()
                 }

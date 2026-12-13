@@ -71,6 +71,7 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiPerfLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -204,6 +205,12 @@ class CaptureService : Service() {
         @Suppress("DEPRECATION")
         wifiLock = getSystemService(WifiManager::class.java)
             .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "headsetbridge:capture").apply { acquire() }
+        // LOW_LATENCY only works while our app is on screen. With the screen off Wi-Fi
+        // power save then held packets back for 100-300 ms and the PC cut out, even at full
+        // signal. HIGH_PERF keeps the radio awake in the background too.
+        @Suppress("DEPRECATION")
+        wifiPerfLock = getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "headsetbridge:capture-bg").apply { setReferenceCounted(false); acquire() }
     }
 
     private fun notification(): Notification {
@@ -254,6 +261,7 @@ class CaptureService : Service() {
         projection?.stop()
         wakeLock?.takeIf { it.isHeld }?.release()
         wifiLock?.takeIf { it.isHeld }?.release()
+        wifiPerfLock?.takeIf { it.isHeld }?.release()
         super.onDestroy()
     }
 }

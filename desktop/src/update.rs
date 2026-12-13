@@ -68,7 +68,15 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     if !trusted_url(url) {
         return Err(format!("refusing to download from {url}"));
     }
-    let mut resp = ureq::get(url)
+    // Timeouts so an offline PC (LAN or hotspot only) reports "couldn't check" quickly
+    // instead of leaving the update check hanging.
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(8)))
+        .timeout_global(Some(std::time::Duration::from_secs(120)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut resp = agent
+        .get(url)
         .header("User-Agent", "HeadsetBridge-updater")
         .header("Accept", "application/vnd.github+json")
         .call()

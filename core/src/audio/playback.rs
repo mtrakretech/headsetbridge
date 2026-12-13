@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 /// Jitter target range for a stream to the phone (Wi-Fi power save makes bursts common).
 const MIN_TARGET_MS: u32 = 40;
-const MAX_TARGET_MS: u32 = 200;
+const MAX_TARGET_MS: u32 = 300;
 
 pub struct Playback {
     jitter: JitterBuffer,

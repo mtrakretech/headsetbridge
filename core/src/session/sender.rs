@@ -453,12 +453,16 @@ async fn resolve(t: &Target) -> Vec<SocketAddr> {
         Target::Addr(a) => vec![*a],
         Target::Host(h, p) => {
             let q = (h.clone(), *p);
-            let found = tokio::task::spawn_blocking(move || {
+            // Offline (no internet, no DNS server) a name lookup can hang for a long time:
+            // give up after 3 s so the reconnect loop keeps trying the PC.
+            let lookup = tokio::task::spawn_blocking(move || {
                 use std::net::ToSocketAddrs;
                 q.to_socket_addrs().map(|i| i.collect::<Vec<_>>()).unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
+            });
+            let found = match tokio::time::timeout(Duration::from_secs(3), lookup).await {
+                Ok(Ok(v)) => v,
+                _ => Vec::new(),
+            };
             order_addrs(found)
         }
     }
