@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "hb-desktop"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "bytes",
  "cpal",
