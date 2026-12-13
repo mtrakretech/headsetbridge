@@ -159,7 +159,7 @@ pub struct Hub {
 impl Hub {
     /// Starts the server on the current tokio runtime. `repaint` is called on every change.
     pub fn start(settings: Settings, auto_approve: bool, repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
-        let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name(), ..Default::default() }));
+        let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name_for(&settings), ..Default::default() }));
         let (tx, rx) = mpsc::unbounded_channel();
         let media = crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
         tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint, media));
@@ -167,8 +167,23 @@ impl Hub {
     }
 }
 
-pub fn pc_name() -> String {
-    std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "Linux PC".into())
+/// The computer's own name: COMPUTERNAME on Windows, the hostname on Linux.
+pub fn system_pc_name() -> String {
+    let from_env = |k: &str| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    #[cfg(windows)]
+    let found = from_env("COMPUTERNAME");
+    #[cfg(not(windows))]
+    let found = ["/etc/hostname", "/proc/sys/kernel/hostname"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .or_else(|| from_env("HOSTNAME"));
+    found.unwrap_or_else(|| if cfg!(windows) { "Windows PC".into() } else { "Linux PC".into() })
+}
+
+/// The name phones see: the user's chosen name, or the computer's own name.
+pub fn pc_name_for(settings: &Settings) -> String {
+    let custom: String = settings.pc_name.trim().chars().take(40).collect();
+    if custom.is_empty() { system_pc_name() } else { custom }
 }
 
 async fn run(
@@ -183,7 +198,7 @@ async fn run(
     crate::pc_capture::recover_stale_mute(&dir);
     let alerts = Alerts::start();
     alerts.send(Alert::Loudness(settings.alert_volume));
-    let id = match DeviceIdentity::load_or_create(&dir, &pc_name()) {
+    let id = match DeviceIdentity::load_or_create(&dir, &pc_name_for(&settings)) {
         Ok(id) => id,
         Err(e) => return fail(&state, &repaint, format!("identity: {e}")),
     };
@@ -192,7 +207,7 @@ async fn run(
         Err(e) => return fail(&state, &repaint, format!("trusted devices: {e}")),
     };
     let id_fp_hex = id.fingerprint().to_hex();
-    let mut server = match ReceiverServer::bind(settings.port, id, trust.clone(), pc_name()).await {
+    let mut server = match ReceiverServer::bind(settings.port, id, trust.clone(), pc_name_for(&settings)).await {
         Ok(s) => s,
         Err(e) => return fail(&state, &repaint, format!("cannot listen on UDP {}: {e}", settings.port)),
     };
@@ -481,7 +496,15 @@ async fn run(
                     }
                     HubCmd::Settings(new) => {
                         let pause_phone_changed = new.pause_phone_when_pc_plays != settings.pause_phone_when_pc_plays;
+                        let renamed = pc_name_for(&new) != pc_name_for(&settings);
                         settings = new;
+                        if renamed {
+                            // Re-announce under the new name so phones' PC lists update.
+                            let name = pc_name_for(&settings);
+                            server.set_name(name.clone());
+                            state.lock().unwrap().pc_name = name;
+                            advertiser = None;
+                        }
                         dirty = true;
                         state.lock().unwrap().settings = settings.clone();
                         apply_discovery(&state, &settings, &mut advertiser, &fp_hex, port);
@@ -678,7 +701,7 @@ fn trusted_list(trust: &Arc<RwLock<TrustStore>>) -> Vec<(Fingerprint, String)> {
 
 fn apply_discovery(state: &Arc<Mutex<HubState>>, settings: &Settings, advertiser: &mut Option<crate::discovery::Advertiser>, fp_hex: &str, port: u16) {
     if settings.discoverable && advertiser.is_none() {
-        match crate::discovery::Advertiser::start(&pc_name(), fp_hex, port) {
+        match crate::discovery::Advertiser::start(&pc_name_for(settings), fp_hex, port) {
             Ok(a) => *advertiser = Some(a),
             Err(e) => eprintln!("discovery: {e}"),
         }

@@ -33,6 +33,22 @@ enum Shared {
         get { defaults.string(forKey: "pcName") }
         set { defaults.set(newValue, forKey: "pcName") }
     }
+    /// Stable id of the chosen PC (its certificate fingerprint from the network announcement);
+    /// stays the same when the PC is renamed. Older versions saved only `pcName`.
+    static var pcKey: String? {
+        get { defaults.string(forKey: "pcKey") }
+        set { defaults.set(newValue, forKey: "pcKey") }
+    }
+    /// Your own names for PCs, by `pcKey`.
+    static var pcNicknames: [String: String] {
+        get { defaults.dictionary(forKey: "pcNicknames") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "pcNicknames") }
+    }
+    /// PCs hidden from the list, by `pcKey`.
+    static var hiddenPcs: Set<String> {
+        get { Set(defaults.stringArray(forKey: "hiddenPcs") ?? []) }
+        set { defaults.set(Array(newValue), forKey: "hiddenPcs") }
+    }
     /// Volume on the PC for this phone, 0–4 (400%).
     static var volume: Float {
         get { defaults.object(forKey: "volume") as? Float ?? 1 }

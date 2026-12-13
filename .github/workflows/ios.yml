@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    branches: [claude/project-thread-7zgs9h, claude/project-thread-f7ktxu]
+    branches: [claude/project-thread-7zgs9h, claude/project-thread-f7ktxu, claude/project-thread-8r02ke]
 
 jobs:
   testflight:
@@ -41,6 +41,14 @@ jobs:
             printf '%s' "$ASC_KEY_P8" | base64 --decode > "$KEY"
           fi
           echo "ASC_KEY_PATH=$KEY" >> "$GITHUB_ENV"
+
+      - name: Free a signing certificate slot
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          pip3 install --quiet --break-system-packages pyjwt cryptography || pip3 install --quiet pyjwt cryptography
+          python3 tools/asc-prune-dev-certs.py
 
       - name: Archive
         env:

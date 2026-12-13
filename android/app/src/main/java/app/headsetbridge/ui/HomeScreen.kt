@@ -39,7 +39,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -581,28 +584,74 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
                 Text("Searching your network…", color = Hb.Muted)
             }
         }
-        found.forEach { pc ->
+        val labels by CoreBridge.labels.state.collectAsStateWithLifecycle()
+        var showHidden by remember { mutableStateOf(false) }
+        var renaming by remember { mutableStateOf<FoundPc?>(null) }
+        // The paired PC is never hidden, so it can't vanish while in use.
+        val hiddenPcs = found.filter { it.fp in labels.hidden && it.fp != saved?.fingerprintHex }
+        val visible = if (showHidden) found else found - hiddenPcs.toSet()
+        visible.forEach { pc ->
             val paired = saved?.fingerprintHex == pc.fp
             val current = paired && state is ConnState.Connected
+            val isHidden = pc in hiddenPcs
+            var menu by remember(pc.fp) { mutableStateOf(false) }
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius))
                     .background(if (current) Hb.Accent1.copy(alpha = 0.16f) else Hb.SurfaceHi)
                     .clickable { CoreBridge.connect(pc) }
-                    .padding(14.dp),
+                    .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(R.drawable.ic_computer), null, tint = if (current) Hb.Accent1 else Hb.Text)
+                Icon(painterResource(R.drawable.ic_computer), null, tint = if (current) Hb.Accent1 else if (isHidden) Hb.Muted else Hb.Text)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(pc.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${pc.host}:${pc.port}", style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace)
+                    val shown = labels.nameFor(pc.fp, pc.name)
+                    Text(shown, style = MaterialTheme.typography.titleMedium, color = if (isHidden) Hb.Muted else Hb.Text)
+                    val sub = if (shown != pc.name) "${pc.name} · ${pc.host}" else "${pc.host}:${pc.port}"
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace)
                 }
                 when {
                     current -> Chip("Connected", Hb.Ok)
                     paired -> Chip("Paired", Hb.Accent2)
+                    isHidden -> Chip("Hidden", Hb.Muted)
                     else -> Chip("Tap to pair", Hb.Muted)
                 }
+                Box {
+                    IconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge, color = Hb.Muted) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = pc })
+                        if (labels.names[pc.fp] != null) {
+                            DropdownMenuItem(text = { Text("Use PC's own name") }, onClick = { menu = false; CoreBridge.renamePc(pc, "") })
+                        }
+                        if (!paired) {
+                            DropdownMenuItem(
+                                text = { Text(if (isHidden) "Show in list" else "Hide from list") },
+                                onClick = { menu = false; CoreBridge.hidePc(pc.fp, !isHidden) },
+                            )
+                        }
+                    }
+                }
             }
+        }
+        if (hiddenPcs.isNotEmpty()) {
+            TextButton(onClick = { showHidden = !showHidden }) {
+                Text(if (showHidden) "Hide hidden PCs" else "Show ${hiddenPcs.size} hidden PC" + if (hiddenPcs.size > 1) "s" else "", color = Hb.Muted)
+            }
+        }
+        renaming?.let { pc ->
+            var text by remember(pc.fp) { mutableStateOf(labels.nameFor(pc.fp, pc.name)) }
+            AlertDialog(
+                onDismissRequest = { renaming = null },
+                title = { Text("Rename PC") },
+                text = {
+                    Column {
+                        OutlinedTextField(text, { text = it.take(40) }, singleLine = true, label = { Text("Name on this phone") }, modifier = Modifier.fillMaxWidth())
+                        Text("Only changes the name on this phone. Leave empty for \"${pc.name}\".", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { CoreBridge.renamePc(pc, if (text.trim() == pc.name) "" else text); renaming = null }) { Text("Save") } },
+                dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+            )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { manual = !manual }) { Text(if (manual) "Hide manual address" else "Enter address manually") }
