@@ -5,8 +5,13 @@ import UIKit
 import UserNotifications
 
 struct FoundPc: Identifiable, Hashable {
-    var id: String { name }
+    var id: String { key }
+    /// The PC's fingerprint (stable across renames), or its service name on old PCs.
+    let key: String
+    /// The PC's own name.
     let name: String
+    /// The full network service name (name + short id), saved by older versions.
+    var serviceName: String = ""
     let host: String
     let port: UInt16
 }
@@ -24,7 +29,9 @@ final class Model: NSObject, ObservableObject {
     @Published var pcSound = false
     @Published var volume: Float = Shared.volume { didSet { Shared.volume = volume; sender?.setRemoteVolume(volume: volume) } }
     @Published var muted: Bool = Shared.muted { didSet { Shared.muted = muted; sender?.setRemoteMute(muted: muted) } }
-    @Published var pcName: String? = Shared.pcName
+    @Published var pcName: String? = Shared.pcKey.flatMap { Shared.pcNicknames[$0] } ?? Shared.pcName
+    @Published var nicknames: [String: String] = Shared.pcNicknames { didSet { Shared.pcNicknames = nicknames } }
+    @Published var hidden: Set<String> = Shared.hiddenPcs { didSet { Shared.hiddenPcs = hidden } }
     @Published var error: String?
     // What the PC's media player shows, and its volume (from the PC).
     @Published var pcTitle = ""
@@ -106,7 +113,8 @@ final class Model: NSObject, ObservableObject {
         Shared.host = pc.host
         Shared.port = pc.port
         Shared.pcName = pc.name
-        pcName = pc.name
+        Shared.pcKey = pc.key
+        pcName = displayName(pc)
         reconnect()
     }
 
@@ -149,12 +157,33 @@ final class Model: NSObject, ObservableObject {
         state = .idle
     }
 
+    // MARK: Names and hiding
+
+    func displayName(_ pc: FoundPc) -> String {
+        if let n = nicknames[pc.key], !n.isEmpty { return n }
+        return pc.name
+    }
+
+    func isChosen(_ pc: FoundPc) -> Bool { Shared.pcKey == pc.key }
+
+    /// Your own name for a PC on this iPhone; empty goes back to the PC's name.
+    func rename(_ pc: FoundPc, to name: String) {
+        let n = String(name.trimmingCharacters(in: .whitespaces).prefix(40))
+        nicknames[pc.key] = (n.isEmpty || n == pc.name) ? nil : n
+        if isChosen(pc) { pcName = displayName(pc) }
+    }
+
+    func setHidden(_ pc: FoundPc, _ on: Bool) {
+        if on { hidden.insert(pc.key) } else { hidden.remove(pc.key) }
+    }
+
     func forget() {
         setPcSound(false)
         sender?.disconnect()
         Shared.host = nil
         Shared.fingerprint = nil
         Shared.pcName = nil
+        Shared.pcKey = nil
         pcName = nil
         state = .idle
     }
@@ -257,11 +286,19 @@ extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
         let ip = s.addresses?.compactMap(Model.ipv4).first
         Task { @MainActor in
             guard let host = ip ?? s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
-            let pc = FoundPc(name: s.name, host: host, port: UInt16(s.port))
-            found.removeAll { $0.name == pc.name }
+            let txt = s.txtRecordData().map { NetService.dictionary(fromTXTRecord: $0) } ?? [:]
+            let str = { (k: String) in txt[k].flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 } }
+            let pc = FoundPc(key: str("fp") ?? s.name, name: str("name") ?? s.name, serviceName: s.name, host: host, port: UInt16(s.port))
+            found.removeAll { $0.key == pc.key }
             found.append(pc)
+            // Older versions saved only the service name: remember this PC's stable key.
+            if Shared.pcKey == nil, let saved = Shared.pcName, saved == pc.serviceName || saved == pc.name {
+                Shared.pcKey = pc.key
+                Shared.pcName = pc.name
+            }
+            if Shared.pcKey == pc.key { pcName = displayName(pc) }
             // The saved PC moved to a new address: follow it.
-            if pc.name == Shared.pcName, Shared.host != pc.host {
+            if Shared.pcKey == pc.key, Shared.host != pc.host {
                 Shared.host = pc.host
                 Shared.port = pc.port
                 reconnect()

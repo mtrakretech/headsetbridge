@@ -34,6 +34,8 @@ object CoreBridge {
     lateinit var settings: AppSettings
         private set
     lateinit var discovery: Discovery
+    /** The user's names for PCs and the PCs they hid. */
+    lateinit var labels: PcLabels
         private set
     lateinit var sender: HbSender
         private set
@@ -106,6 +108,7 @@ object CoreBridge {
         store = PairedPcStore(appContext)
         settings = AppSettings(appContext)
         discovery = Discovery(appContext)
+        labels = PcLabels(appContext)
         // Work on Wi-Fi without internet: keep our sockets on the local network.
         runCatching { LocalNetwork(appContext) { discovery.refresh() }.start() }
         deviceName = Settings.Global.getString(appContext.contentResolver, "device_name")?.takeIf { it.isNotBlank() }
@@ -179,7 +182,7 @@ object CoreBridge {
             discovery.found.collect { list ->
                 val saved = store.load() ?: return@collect
                 val match = list.firstOrNull { it.fp == saved.fingerprintHex } ?: return@collect
-                _pcName.value = match.name
+                _pcName.value = labels.state.value.nameFor(match.fp, match.name)
                 val needsReconnect = match.host != saved.host || match.port != saved.port
                 // Never tear down a working link: a PC with several addresses (Wi-Fi + Ethernet,
                 // VPN, Docker) is announced under each in turn, which used to reconnect in a loop.
@@ -228,9 +231,18 @@ object CoreBridge {
         if (saved?.fingerprintHex == pc.fp && _state.value is ConnState.Connected) return
         if (saved?.fingerprintHex == pc.fp) store.updateAddress(pc.host, pc.port) else store.save(PairedPc(pc.host, pc.port, null))
         _saved.value = store.load()
-        _pcName.value = pc.name
+        _pcName.value = labels.state.value.nameFor(pc.fp, pc.name)
         connectSaved()
     }
+
+    /** Give a PC your own name on this phone (blank = its own name). */
+    fun renamePc(pc: FoundPc, name: String) {
+        labels.rename(pc.fp, name)
+        if (store.load()?.fingerprintHex == pc.fp) _pcName.value = labels.state.value.nameFor(pc.fp, pc.name)
+    }
+
+    /** Hide a PC you don't use from the list (it can be shown again). */
+    fun hidePc(fp: String, hidden: Boolean) = labels.setHidden(fp, hidden)
 
     fun forgetPc() {
         sender.disconnect()

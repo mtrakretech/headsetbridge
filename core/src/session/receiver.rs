@@ -66,7 +66,8 @@ pub enum ReceiverEvent {
 
 struct Inner {
     id: DeviceIdentity,
-    name: String,
+    /// This PC's name, sent to phones in `Welcome`. Changeable while running (rename).
+    name: RwLock<String>,
     trust: Arc<RwLock<TrustStore>>,
     pending: Mutex<HashMap<Fingerprint, Pending>>,
     events: mpsc::Sender<ReceiverEvent>,
@@ -100,7 +101,7 @@ impl ReceiverServer {
             Err(_) => quinn::Endpoint::server(cfg, SocketAddr::from(([0, 0, 0, 0], port)))?,
         };
         let (tx, rx) = mpsc::channel(64);
-        let inner = Arc::new(Inner { id, name, trust, pending: Mutex::new(HashMap::new()), events: tx, outbox: Mutex::new(HashMap::new()) });
+        let inner = Arc::new(Inner { id, name: RwLock::new(name), trust, pending: Mutex::new(HashMap::new()), events: tx, outbox: Mutex::new(HashMap::new()) });
         let ep = endpoint.clone();
         let accept_inner = inner.clone();
         tokio::spawn(async move {
@@ -109,6 +110,11 @@ impl ReceiverServer {
             }
         });
         Ok(Self { endpoint, inner, events: Some(rx) })
+    }
+
+    /// Renames this PC for phones that connect from now on.
+    pub fn set_name(&self, name: String) {
+        *self.inner.name.write().unwrap() = name;
     }
 
     /// The event stream; can be taken once.
@@ -217,7 +223,8 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
             Approval::Ended => return close(&conn, CLOSE_PAIRING_ENDED, b"pairing ended"),
         }
     }
-    if write_frame(&mut send, &ControlMsg::Welcome { device_name: inner.name.clone() }).await.is_err() {
+    let welcome_name = inner.name.read().unwrap().clone();
+    if write_frame(&mut send, &ControlMsg::Welcome { device_name: welcome_name }).await.is_err() {
         return;
     }
 

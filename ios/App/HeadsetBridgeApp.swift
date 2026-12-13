@@ -174,6 +174,9 @@ struct Chip: View {
 struct PcsTab: View {
     @EnvironmentObject var m: Model
     @State private var ip = ""
+    @State private var showHidden = false
+    @State private var renaming: FoundPc?
+    @State private var renameText = ""
     var body: some View {
         NavigationStack {
             List {
@@ -192,15 +195,46 @@ struct PcsTab: View {
                         Button("Forget this PC", role: .destructive) { m.forget() }
                     }
                 }
-                Section("PCs on this Wi-Fi") {
+                Section {
                     if m.found.isEmpty {
                         Text("Looking… HeadsetBridge must be running on your PC, on the same Wi-Fi. If nothing appears, allow Local Network for HeadsetBridge in Settings.").foregroundStyle(.secondary)
                     }
-                    ForEach(m.found) { pc in
+                    let hiddenPcs = m.found.filter { m.hidden.contains($0.key) && !m.isChosen($0) }
+                    ForEach(m.found.filter { showHidden || !hiddenPcs.contains($0) }) { pc in
+                        let isHidden = hiddenPcs.contains(pc)
                         Button { m.connect(pc) } label: {
-                            HStack { Image(systemName: "desktopcomputer"); Text(pc.name); Spacer(); Text(pc.host).font(.caption).foregroundStyle(.secondary) }
+                            HStack {
+                                Image(systemName: "desktopcomputer")
+                                VStack(alignment: .leading) {
+                                    Text(m.displayName(pc))
+                                    if m.displayName(pc) != pc.name { Text(pc.name).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                Text(isHidden ? "Hidden" : pc.host).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .opacity(isHidden ? 0.6 : 1)
+                        }
+                        .contextMenu {
+                            Button("Rename") { renameText = m.displayName(pc); renaming = pc }
+                            if !m.isChosen(pc) {
+                                Button(isHidden ? "Show in list" : "Hide from list") { m.setHidden(pc, !isHidden) }
+                            }
+                        }
+                        .swipeActions {
+                            if !m.isChosen(pc) {
+                                Button(isHidden ? "Show" : "Hide") { m.setHidden(pc, !isHidden) }.tint(.gray)
+                            }
+                            Button("Rename") { renameText = m.displayName(pc); renaming = pc }.tint(.blue)
                         }
                     }
+                    if !hiddenPcs.isEmpty {
+                        Button(showHidden ? "Hide hidden PCs" : "Show \(hiddenPcs.count) hidden PC\(hiddenPcs.count > 1 ? "s" : "")") { showHidden.toggle() }
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("PCs on this Wi-Fi")
+                } footer: {
+                    Text("Swipe a PC or touch and hold it to rename it on this iPhone or hide it from the list.")
                 }
                 Section("Connect by IP") {
                     TextField("192.168.1.20", text: $ip).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
@@ -210,6 +244,13 @@ struct PcsTab: View {
             }
             .navigationTitle("PCs")
             .refreshable { m.startDiscovery() }
+            .alert("Rename PC", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField(renaming?.name ?? "Name", text: $renameText)
+                Button("Save") { if let pc = renaming { m.rename(pc, to: renameText) }; renaming = nil }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            } message: {
+                Text("Only changes the name on this iPhone. Leave empty to use the PC's own name.")
+            }
         }
     }
 }

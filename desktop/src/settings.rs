@@ -48,6 +48,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// Download a new version in the background as soon as it is found (installs only on click).
     pub auto_download_updates: bool,
+    /// Name phones see for this PC. Empty = the computer's own name (hostname).
+    /// Older settings files have no such key and keep the computer's name.
+    pub pc_name: String,
 }
 
 impl Default for Settings {
@@ -71,6 +74,7 @@ impl Default for Settings {
             default_volume: 1.0,
             check_updates: true,
             auto_download_updates: true,
+            pc_name: String::new(),
         }
     }
 }

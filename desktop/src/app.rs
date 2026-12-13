@@ -37,6 +37,8 @@ pub struct App {
     update: UpdState,
     /// The update version whose "ready" popup the user closed with Later.
     later: Option<String>,
+    /// The PC name being typed in Settings; saved only on "Save" so phones don't see every keystroke.
+    name_edit: Option<String>,
 }
 
 /// Where the updater is, shown in Settings and the sidebar.
@@ -207,6 +209,7 @@ impl App {
             meters: HashMap::new(),
             update,
             later: None,
+            name_edit: None,
         };
         app
     }
@@ -857,6 +860,32 @@ impl App {
         let before = format!("{s:?}");
         ui.label(RichText::new("Settings").font(crate::text::semibold(26.0)));
         ui.add_space(12.0);
+
+        section(ui, "This PC", |ui| {
+            let system = crate::receiver::system_pc_name();
+            ui.label(RichText::new("Name shown on phones").strong());
+            ui.label(RichText::new(format!("Leave empty to use this computer's name ({system}).")).small().color(muted()));
+            ui.add_space(4.0);
+            let edit = self.name_edit.get_or_insert_with(|| s.pc_name.clone());
+            let mut save = false;
+            ui.horizontal(|ui| {
+                let field = ui.add(egui::TextEdit::singleline(edit).hint_text(system.as_str()).char_limit(40).desired_width(220.0));
+                save |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let changed = edit.trim() != s.pc_name.trim();
+                if ui.add_enabled(changed, egui::Button::new(RichText::new("Save").color(on_accent())).fill(accent())).clicked() {
+                    save = true;
+                }
+                if !s.pc_name.is_empty() && ui.button("Use computer name").clicked() {
+                    edit.clear();
+                    save = true;
+                }
+            });
+            if save {
+                s.pc_name = edit.trim().to_string();
+                *edit = s.pc_name.clone();
+            }
+            ui.label(RichText::new("Phones see the new name right away. To hide this PC from phones that aren't paired, turn off \"Let phones find this PC automatically\" further down.").small().color(muted()));
+        });
 
         section(ui, "Sound", |ui| {
             ui.label(RichText::new("Latency mode").strong());
