@@ -74,6 +74,7 @@ final class Model: NSObject, ObservableObject {
 
     func reconnect() {
         guard let host = Shared.host else { return }
+        if case .rejected = state { Shared.fingerprint = nil }
         error = nil
         do {
             if sender == nil {
@@ -128,11 +129,47 @@ extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
     }
 
     nonisolated func netServiceDidResolveAddress(_ s: NetService) {
+        // Prefer the PC's IPv4 address: it always works, and the broadcast extension then
+        // needs no name lookup. Fall back to the .local name.
+        let ip = s.addresses?.compactMap(Model.ipv4).first
         Task { @MainActor in
-            guard let host = s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
+            guard let host = ip ?? s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
             let pc = FoundPc(name: s.name, host: host, port: UInt16(s.port))
-            if !found.contains(pc) { found.append(pc) }
+            found.removeAll { $0.name == pc.name }
+            found.append(pc)
+            // The saved PC moved to a new address: follow it.
+            if pc.name == Shared.pcName, Shared.host != pc.host {
+                Shared.host = pc.host
+                Shared.port = pc.port
+                reconnect()
+            }
             resolving.removeAll { $0 == s }
+        }
+    }
+}
+
+extension Model {
+    nonisolated static func ipv4(_ data: Data) -> String? {
+        data.withUnsafeBytes { raw -> String? in
+            guard raw.count >= MemoryLayout<sockaddr_in>.size else { return nil }
+            let sa = raw.load(as: sockaddr_in.self)
+            guard sa.sin_family == sa_family_t(AF_INET) else { return nil }
+            var addr = sa.sin_addr
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: buf)
+        }
+    }
+
+    /// Words for the current connection state, shown on both tabs.
+    var statusText: String {
+        switch state {
+        case .idle: return pcName == nil ? "No PC chosen" : "Not connected"
+        case .connecting: return "Connecting…"
+        case .awaitingApproval: return "Approve this iPhone on your PC"
+        case .connected: return "Connected"
+        case .disconnected: return "Can't reach the PC — retrying"
+        case .rejected: return "The PC refused this iPhone"
         }
     }
 }

@@ -16,6 +16,10 @@ struct HeadsetBridgeApp: App {
                 model.startDiscovery()
                 model.reconnect()
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                model.startDiscovery()
+                if !model.connected { model.reconnect() }
+            }
         }
     }
 }
@@ -67,6 +71,14 @@ struct StreamTab: View {
             }
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
+            if m.pcName != nil && !m.live {
+                Label(m.statusText, systemImage: m.connected ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(m.connected ? .green : .orange)
+            }
+            if case .awaitingApproval(let code) = m.state {
+                Text("Code on your PC: \(code)").font(.title3.monospaced().bold())
+            }
             HStack {
                 if m.connected { Chip(text: "Wi-Fi") }
                 if m.rtt > 0 { Chip(text: String(format: "%.0f ms", m.rtt)) }
@@ -108,16 +120,19 @@ struct PcsTab: View {
                         HStack {
                             Text(name).font(.headline)
                             Spacer()
-                            Text(statusText).foregroundStyle(.secondary)
+                            Text(m.statusText).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                         }
                         if case .awaitingApproval(let code) = m.state {
                             Text("On your PC, approve this iPhone. Code: \(code)").font(.title3.monospaced())
                         }
+                        if !m.connected { Button("Try again") { m.reconnect() } }
                         Button("Forget this PC", role: .destructive) { m.forget() }
                     }
                 }
                 Section("PCs on this Wi-Fi") {
-                    if m.found.isEmpty { Text("Looking… make sure HeadsetBridge runs on your PC.").foregroundStyle(.secondary) }
+                    if m.found.isEmpty {
+                        Text("Looking… HeadsetBridge must be running on your PC, on the same Wi-Fi. If nothing appears, allow Local Network for HeadsetBridge in Settings.").foregroundStyle(.secondary)
+                    }
                     ForEach(m.found) { pc in
                         Button { m.connect(pc) } label: {
                             HStack { Image(systemName: "desktopcomputer"); Text(pc.name); Spacer(); Text(pc.host).font(.caption).foregroundStyle(.secondary) }
@@ -132,16 +147,6 @@ struct PcsTab: View {
             }
             .navigationTitle("PCs")
             .refreshable { m.startDiscovery() }
-        }
-    }
-    var statusText: String {
-        switch m.state {
-        case .idle: return "Not connected"
-        case .connecting: return "Connecting…"
-        case .awaitingApproval: return "Waiting for approval"
-        case .connected: return "Connected"
-        case .disconnected: return "Offline"
-        case .rejected: return "Refused by the PC"
         }
     }
 }
@@ -162,6 +167,13 @@ struct SettingsTab: View {
                     Toggle("PC sound on iPhone", isOn: Binding(get: { m.pcSound }, set: { m.setPcSound($0) }))
                         .disabled(!m.connected)
                 } footer: { Text("Plays your PC's sound through the iPhone, also with the app in the background.") }
+                Section {
+                    Button("Open iPhone Settings for HeadsetBridge") {
+                        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                    }
+                } header: { Text("Permissions") } footer: {
+                    Text("Local Network must be on, or the app can't find or reach your PC.")
+                }
                 Section("Updates") {
                     Text("New versions arrive through TestFlight automatically.")
                     Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
