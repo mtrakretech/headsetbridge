@@ -1,6 +1,9 @@
 package app.headsetbridge.core
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.net.wifi.WifiManager
+import android.os.PowerManager
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
@@ -15,9 +18,10 @@ object PcAudioPlayer {
     private var thread: Thread? = null
 
     @Synchronized
-    fun start(handle: Long) {
+    fun start(handle: Long, ctx: Context? = null) {
         if (running) return
         running = true
+        ctx?.let { acquireLocks(it.applicationContext) }
         thread = Thread({ loop(handle) }, "hb-pc-audio").also { it.start() }
     }
 
@@ -26,6 +30,26 @@ object PcAudioPlayer {
         running = false
         thread?.join(500)
         thread = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+        wakeLock = null
+    }
+
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    /** Without these, screen-off Wi-Fi power save delivered PC audio in bursts and it cut out. */
+    private fun acquireLocks(ctx: Context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            wifiLock = ctx.getSystemService(WifiManager::class.java)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "headsetbridge:pc-audio")
+                .apply { setReferenceCounted(false); acquire() }
+            wakeLock = ctx.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "headsetbridge:pc-audio")
+                .apply { setReferenceCounted(false); acquire() }
+        }
     }
 
     val isRunning: Boolean get() = running
