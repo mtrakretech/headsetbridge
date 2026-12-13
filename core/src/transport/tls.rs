@@ -39,7 +39,8 @@ fn transport() -> Arc<quinn::TransportConfig> {
     // Phone and PC share a LAN: start from a LAN-like round trip instead of QUIC's 333 ms
     // guess, so a lost packet early in a connection is noticed and re-sent sooner.
     t.initial_rtt(Duration::from_millis(20));
-    t.max_idle_timeout(Some(quinn::IdleTimeout::try_from(Duration::from_secs(8)).unwrap()));
+    // 20 s: phones in Wi-Fi power save can go quiet for several seconds; 8 s dropped them at random.
+    t.max_idle_timeout(Some(quinn::IdleTimeout::try_from(Duration::from_secs(20)).unwrap()));
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
     Arc::new(t)

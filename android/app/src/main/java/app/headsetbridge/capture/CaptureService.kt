@@ -106,7 +106,7 @@ class CaptureService : Service() {
         running = true
         watchJob = scope.launch {
             combine(
-                CoreBridge.state, CoreBridge.settings.remoteMuted, CoreBridge.pcName,
+                CoreBridge.shownState, CoreBridge.settings.remoteMuted, CoreBridge.pcName,
                 CoreBridge.settings.privacyMode, CoreBridge.settings.silenceAll, CoreBridge.pcStream,
             ) { _ -> Unit }
                 .collect {
@@ -214,7 +214,7 @@ class CaptureService : Service() {
         val mute = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction(ACTION_TOGGLE_MUTE), PendingIntent.FLAG_IMMUTABLE)
         val muted = CoreBridge.settings.remoteMuted.value
         val pc = CoreBridge.pcName.value ?: "your PC"
-        val title = when (CoreBridge.state.value) {
+        val title = when (CoreBridge.shownState.value) {
             is ConnState.Connected -> if (muted) "Muted on $pc" else "Playing on $pc"
             is ConnState.AwaitingApproval -> "Approve this phone on $pc"
             else -> "Reconnecting to $pc…"

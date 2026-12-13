@@ -150,7 +150,7 @@ fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
 
 @Composable
 private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
-    val state by CoreBridge.state.collectAsStateWithLifecycle()
+    val state by CoreBridge.shownState.collectAsStateWithLifecycle()
     val streaming by CoreBridge.streaming.collectAsStateWithLifecycle()
     val pcPlaying by CoreBridge.pcPlaying.collectAsStateWithLifecycle()
     val pcName by CoreBridge.pcName.collectAsStateWithLifecycle()
@@ -264,7 +264,7 @@ private fun MediaButton(icon: Int, label: String, primary: Boolean = false, onCl
 
 @Composable
 private fun PcsTab() {
-    val state by CoreBridge.state.collectAsStateWithLifecycle()
+    val state by CoreBridge.shownState.collectAsStateWithLifecycle()
     val pcName by CoreBridge.pcName.collectAsStateWithLifecycle()
     val saved by CoreBridge.savedPc.collectAsStateWithLifecycle()
     val found by CoreBridge.discovery.found.collectAsStateWithLifecycle()
@@ -319,13 +319,7 @@ private fun SettingsTab() {
 
     Section("Notifications & calls") {
         ToggleRow("Send to the PC", "Messages and incoming calls show on the PC and chime or ring in the headset.", forward) { s.setForwardNotifications(it) }
-        if (listenerOk) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Notification access granted", color = Hb.Ok, style = MaterialTheme.typography.bodyMedium)
-            }
-        } else {
+        if (!listenerOk && forward) {
             PermissionRow("Allow notification access", "Needed to forward notifications, calls and what's playing.") { Perms.openNotificationAccess(ctx) }
         }
     }
@@ -377,16 +371,25 @@ private fun PermissionsSection(resumes: Int) {
     val ctx = LocalContext.current
     val items = remember(resumes) { Perms.checklist(ctx) }
     val missing = items.count { !it.granted }
+    var open by remember { mutableStateOf(false) }
     Section(if (missing == 0) "Permissions · all set" else "Permissions · $missing to allow") {
-        for (p in items) {
-            if (p.granted) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(p.title, color = Hb.Ok, style = MaterialTheme.typography.bodyMedium)
+        // Only what still needs the user is shown; granted ones fold into one tidy line.
+        for (p in items.filter { !it.granted }) PermissionRow(p.title, p.why) { p.grant(ctx) }
+        val granted = items.filter { it.granted }
+        if (granted.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius)).clickable { open = !open }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("${granted.size} granted", color = Hb.Ok, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(if (open) "Hide" else "Show", color = Hb.Muted, style = MaterialTheme.typography.labelMedium)
+            }
+            AnimatedVisibility(open) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 26.dp)) {
+                    granted.forEach { Text(it.title, color = Hb.Muted, style = MaterialTheme.typography.bodySmall) }
                 }
-            } else {
-                PermissionRow(p.title, p.why) { p.grant(ctx) }
             }
         }
     }

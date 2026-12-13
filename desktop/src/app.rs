@@ -220,9 +220,14 @@ fn lan_ips() -> Vec<(String, String)> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !i.name.starts_with("docker") && !i.name.starts_with("br-") && !i.name.starts_with("veth"))
+        .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !is_virtual_nic(&i.name))
         .map(|i| (i.ip().to_string(), i.name))
         .collect()
+}
+
+/// Container/VM bridges a phone can never reach: listing them only confuses the connect page.
+fn is_virtual_nic(name: &str) -> bool {
+    ["docker", "br-", "veth", "virbr", "lxc", "lxd", "vmnet", "vboxnet", "podman", "cni", "flannel", "kube"].iter().any(|p| name.starts_with(p))
 }
 
 fn mode_label(m: LatencyMode) -> (&'static str, &'static str) {
@@ -622,23 +627,50 @@ impl App {
                     RichText::new(if snap.discoverable {
                         "Phones on the same Wi-Fi find this PC automatically."
                     } else {
-                        "Automatic discovery is off. On your phone, enter one of these addresses:"
+                        "Automatic discovery is off: enter an address below on the phone."
                     })
                     .color(muted()),
                 );
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (ip, nic) in &self.lan_ips {
-                        let text = format!("{ip}:{}", snap.port);
-                        let r = chip_button(ui, &format!("{text}  ·  {nic}"));
-                        if r.clicked() {
-                            ui.ctx().copy_text(text);
-                        }
-                        r.on_hover_text("Click to copy");
-                    }
+            });
+            ui.add_space(14.0);
+            // Steps, left-aligned so they read as a list on any window width.
+            for (n, step) in [
+                "Open HeadsetBridge on your phone (same Wi-Fi, hotspot or USB tethering).",
+                "Pick this PC in \"Your PCs\", or enter an address below.",
+                "Approve the code that pops up here. Next time it connects by itself.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    theme::accent_fill(ui.painter(), r, 11.0);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), on_accent());
+                    ui.add(egui::Label::new(*step).wrap());
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new("This PC's addresses").strong());
+            if self.lan_ips.is_empty() {
+                ui.label(RichText::new("No network found. Join Wi-Fi or turn on the phone's hotspot.").color(muted()));
+            }
+            for (ip, nic) in &self.lan_ips {
+                let text = format!("{ip}:{}", snap.port);
+                theme::card().fill(theme::surface_hi()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&text).monospace().size(15.0));
+                        ui.label(RichText::new(nic).small().color(muted()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Copy").on_hover_text("Copy this address").clicked() {
+                                ui.ctx().copy_text(text.clone());
+                            }
+                        });
+                    });
                 });
                 ui.add_space(4.0);
-            });
+            }
         });
     }
 
@@ -986,10 +1018,6 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new().fill(color.gamma_multiply(0.16)).corner_radius(99).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
         ui.label(RichText::new(text).small().strong().color(color));
     });
-}
-
-fn chip_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text)).fill(surface_hi()).stroke(Stroke::new(1.0, border())).corner_radius(99))
 }
 
 fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
