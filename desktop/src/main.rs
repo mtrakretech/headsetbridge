@@ -15,6 +15,7 @@ mod notes;
 mod pc_capture;
 #[cfg_attr(windows, path = "win/player.rs")]
 mod player;
+mod rate;
 mod receiver;
 mod settings;
 #[cfg_attr(windows, path = "win/single.rs")]
@@ -48,6 +49,7 @@ fn main() {
             None
         }
     };
+    update::cleanup_after_update();
     let settings = settings::Settings::load(&settings::config_dir().join("settings.json"));
     let settings_close_to_tray = settings.close_to_tray;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
@@ -140,13 +142,20 @@ fn main() {
     // Opens the window; when it was closed into the tray, waits until the tray (or a second
     // launch) asks for it and opens a fresh one. Anything else ends the app.
     // Started at login with "keep running" on: stay in the tray, no window, once the tray is up.
+    let mut start_invisible = false;
     if minimized && settings_close_to_tray {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while !tray_ok.load(Ordering::Relaxed) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if tray_ok.load(Ordering::Relaxed) {
-            win.hide();
+            if cfg!(windows) {
+                // Windows: the tray only answers while the window's message loop runs, so open
+                // the window invisible instead of waiting without one.
+                start_invisible = true;
+            } else {
+                win.hide();
+            }
         }
     }
     let mut first = true;
@@ -155,10 +164,14 @@ fn main() {
             break;
         }
         let (hub, tray_ok, w, update) = (hub.clone(), tray_ok.clone(), win.clone(), update.clone());
-        let start_min = first && minimized;
+        let start_min = first && minimized && !start_invisible;
+        let mut opts = options.clone();
+        if first && start_invisible {
+            opts.viewport = opts.viewport.with_visible(false);
+        }
         let result = eframe::run_native(
             "HeadsetBridge",
-            options.clone(),
+            opts,
             Box::new(move |cc| {
                 w.attach(cc.egui_ctx.clone());
                 if start_min {

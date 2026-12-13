@@ -138,6 +138,13 @@ pub fn apply_and_restart() -> Result<(), String> {
     restart()
 }
 
+/// Removes the previous exe that `apply_and_restart` moved aside on Windows.
+pub fn cleanup_after_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
+}
+
 /// Starts the (new) binary and exits this one.
 pub fn restart() -> ! {
     crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
@@ -155,6 +162,7 @@ mod tests {
     const RELEASE: &str = r#"{"tag_name":"v0.3.1","body":"Faster pairing","assets":[
         {"name":"HeadsetBridge-0.3.1.apk","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/HeadsetBridge-0.3.1.apk"},
         {"name":"hb-desktop-linux-x86_64","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/hb-desktop-linux-x86_64"},
+        {"name":"hb-desktop-windows-x86_64.exe","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/hb-desktop-windows-x86_64.exe"},
         {"name":"SHA256SUMS","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/SHA256SUMS"}]}"#;
 
     #[test]
@@ -171,7 +179,7 @@ mod tests {
         let r = parse_release(RELEASE).unwrap();
         assert_eq!(r.version, "0.3.1");
         assert_eq!(r.notes, "Faster pairing");
-        assert!(r.binary_url.ends_with("/hb-desktop-linux-x86_64"));
+        assert!(r.binary_url.ends_with(&format!("/{ASSET}")));
         assert!(r.sums_url.ends_with("/SHA256SUMS"));
     }
 
