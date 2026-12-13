@@ -122,7 +122,7 @@ final class Model: NSObject, ObservableObject {
         let parts = text.trimmingCharacters(in: .whitespaces).split(separator: ":")
         guard let host = parts.first.map(String.init), !host.isEmpty else { return }
         let port = parts.count > 1 ? UInt16(parts[1]) ?? Shared.defaultPort : Shared.defaultPort
-        connect(FoundPc(name: host, host: host, port: port))
+        connect(FoundPc(key: "ip:\(host)", name: host, host: host, port: port))
     }
 
     /// Connects to the saved PC. Does nothing while a connection is already up or under way
