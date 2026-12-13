@@ -17,6 +17,10 @@ struct HeadsetBridgeApp: App {
                 model.reconnect()
                 model.askNotifications()
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                // Back in the app while streaming: make sure the iPhone speaker is still down.
+                if model.live && model.headsetOnly { SystemVolume.silence() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 model.startDiscovery()
                 if !model.connected { model.reconnect() }
@@ -102,6 +106,10 @@ struct StreamTab: View {
                 if m.muted { Chip(text: "Muted on PC") }
                 if m.pcSound { Chip(text: "PC sound on iPhone") }
                 if m.live && m.headsetOnly { Chip(text: "Headset only") }
+            }
+            if m.live && m.headsetOnly && m.speakerVolume > 0.01 {
+                Label("Still hear the iPhone? Press its volume-down button all the way. The headset keeps full sound.", systemImage: "speaker.slash")
+                    .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
             }
             if m.connected || m.live { PcCard() }
             Spacer()
@@ -222,6 +230,11 @@ struct SettingsTab: View {
                     Toggle("Sound only in the headset", isOn: $m.headsetOnly)
                 } footer: {
                     Text("While streaming, the iPhone's own speaker is turned down so you hear the sound only in the headset. Your volume comes back when you stop.")
+                }
+                Section {
+                    Toggle("Pause the PC while the iPhone plays", isOn: $m.pausePc)
+                } footer: {
+                    Text("Music or videos on the PC pause while your iPhone's sound plays in the headset, and resume after.")
                 }
                 Section {
                     Picker("Stream mode", selection: $m.mode) {

@@ -29,6 +29,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             s.startStream(mode: mode)
             s.setRemoteVolume(volume: Shared.volume)
             s.setRemoteMute(muted: Shared.muted)
+            if !Shared.pausePc { s.setPausePcMedia(on: false) }
             sender = s
             Shared.broadcasting = true
             Shared.liveAt = Date().timeIntervalSince1970

@@ -205,6 +205,9 @@ object CoreBridge {
             sender.setRemoteVolume(settings.remoteVolume.value)
             sender.setRemoteMute(settings.remoteMuted.value)
             if (settings.pcAudio.value) sender.requestPcAudio(true)
+            // Only the "off" choice is sent: the PC pauses by default, and older PCs don't
+            // know this message.
+            if (!settings.pausePcWhilePlaying.value) sender.setPausePcMedia(false)
             lastBattery?.let { (p, c) -> sender.battery(p.toUByte(), c) }
             lastNowPlaying?.let { sender.nowPlaying(it.app, it.title, it.artist, it.playing) }
         }
@@ -253,6 +256,11 @@ object CoreBridge {
     fun setRemoteVolume(v: Float) {
         settings.setRemoteVolume(v)
         sender.setRemoteVolume(v)
+    }
+
+    fun setPausePcWhilePlaying(on: Boolean) {
+        settings.setPausePcWhilePlaying(on)
+        scope.launch { sender.setPausePcMedia(on) }
     }
 
     fun setRemoteMuted(m: Boolean) {

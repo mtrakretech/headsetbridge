@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "hb-desktop"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "bytes",
  "cpal",
@@ -2407,6 +2407,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "ureq",
+ "windows 0.62.2",
  "winreg",
  "zbus",
 ]

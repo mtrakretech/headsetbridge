@@ -226,11 +226,97 @@ fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String, i64) 
     (title, artist, length)
 }
 
-/// Windows: media control (pause/resume, now playing) isn't wired up yet; no players.
-#[cfg(not(target_os = "linux"))]
+/// Windows: the system media controls (SMTC), the same players the volume flyout shows
+/// (Spotify, browsers, Media Player…). Each session is keyed by its app id.
+#[cfg(windows)]
+pub struct Mpris {
+    mgr: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
+}
+
+#[cfg(windows)]
+impl Mpris {
+    pub fn connect() -> Self {
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as M;
+        let mgr = M::RequestAsync().and_then(|op| op.join()).map_err(|e| eprintln!("media: SMTC: {e}")).ok();
+        Self { mgr }
+    }
+
+    pub fn available(&self) -> bool {
+        self.mgr.is_some()
+    }
+
+    fn sessions(&self) -> Vec<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+        let Some(m) = &self.mgr else { return Vec::new() };
+        m.GetSessions().map(|list| list.into_iter().collect()).unwrap_or_default()
+    }
+
+    fn find(&self, id: &str) -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+        self.sessions().into_iter().find(|s| s.SourceAppUserModelId().map(|h| h.to_string()).as_deref() == Ok(id))
+    }
+
+    pub fn players(&self) -> Vec<Player> {
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as St;
+        self.sessions()
+            .into_iter()
+            .filter_map(|s| {
+                let bus = s.SourceAppUserModelId().ok()?.to_string();
+                let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|st| st == St::Playing).unwrap_or(false);
+                let (title, artist) = s
+                    .TryGetMediaPropertiesAsync()
+                    .and_then(|op| op.join())
+                    .map(|p| (p.Title().map(|h| h.to_string()).unwrap_or_default(), p.Artist().map(|h| h.to_string()).unwrap_or_default()))
+                    .unwrap_or_default();
+                // TimeSpan ticks are 100 ns.
+                let (position_us, length_us) = s
+                    .GetTimelineProperties()
+                    .map(|t| {
+                        let pos = t.Position().map(|d| d.Duration / 10).unwrap_or(0);
+                        let end = t.EndTime().map(|d| d.Duration / 10).unwrap_or(0);
+                        (pos, end)
+                    })
+                    .unwrap_or((0, 0));
+                Some(Player { bus, playing, title, artist, position_us, length_us })
+            })
+            .collect()
+    }
+
+    pub fn command(&self, cmd: hb_core::proto::MediaCmd) {
+        use hb_core::proto::MediaCmd;
+        let Some(m) = &self.mgr else { return };
+        let Ok(s) = m.GetCurrentSession() else { return };
+        let r = match cmd {
+            MediaCmd::PlayPause => s.TryTogglePlayPauseAsync(),
+            MediaCmd::Next => s.TrySkipNextAsync(),
+            MediaCmd::Previous => s.TrySkipPreviousAsync(),
+        };
+        if let Err(e) = r.and_then(|op| op.join()) {
+            eprintln!("media: {cmd:?}: {e}");
+        }
+    }
+
+    pub fn seek_to(&self, target_ms: u64) {
+        let Some(m) = &self.mgr else { return };
+        let Ok(s) = m.GetCurrentSession() else { return };
+        let _ = s.TryChangePlaybackPositionAsync(target_ms as i64 * 10_000).and_then(|op| op.join());
+    }
+
+    pub fn apply(&self, action: &Action) {
+        let (id, play) = match action {
+            Action::Pause(b) => (b, false),
+            Action::Play(b) => (b, true),
+        };
+        let Some(s) = self.find(id) else { return };
+        let r = if play { s.TryPlayAsync() } else { s.TryPauseAsync() };
+        if let Err(e) = r.and_then(|op| op.join()) {
+            eprintln!("media: {} {id}: {e}", if play { "Play" } else { "Pause" });
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub struct Mpris;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Mpris {
     pub fn connect() -> Self {
         Mpris
@@ -290,7 +376,7 @@ pub fn spawn_watcher(
                 }
                 let (enabled, phone_playing) = {
                     let st = state.lock().unwrap();
-                    (st.settings.pause_pc_media, st.phones.values().any(|p| p.playing() && !p.muted && !p.receiving_pc))
+                    (st.settings.pause_pc_media, st.phones.values().any(|p| p.pause_pc && p.playing() && !p.muted && !p.receiving_pc))
                 };
                 let players = mpris.players();
                 for a in policy.tick(enabled, phone_playing, &players, Instant::now()) {

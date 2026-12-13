@@ -276,6 +276,12 @@ impl HbSender {
         self.sticky(hb_core::proto::ControlMsg::Battery { percent, charging });
     }
 
+    /// Pause the PC's own music and videos while this phone plays (the default), or not;
+    /// kept across reconnects.
+    pub fn set_pause_pc_media(&self, on: bool) {
+        self.sticky(hb_core::proto::ControlMsg::PausePcMedia { on });
+    }
+
     /// Ask the PC to send (or stop sending) its sound to this phone; kept across reconnects.
     pub fn request_pc_audio(&self, on: bool) {
         self.sticky(hb_core::proto::ControlMsg::RequestPcAudio { on });

@@ -111,6 +111,10 @@ pub enum ControlMsg {
     PcVolume { level: f32, muted: bool },
     /// Phone → PC: set the PC's output volume (0.0..=1.0).
     SetPcVolume { level: f32 },
+    /// Phone → PC: pause (`true`) or leave alone the PC's own media while this phone plays.
+    /// Phones send it only when turned off, so older PCs (which don't know it) never see it
+    /// unless the user changes the default.
+    PausePcMedia { on: bool },
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.
@@ -178,6 +182,7 @@ mod tests {
             ControlMsg::Ping { t_us: 5 },
             ControlMsg::Pong { t_us: 6 },
             ControlMsg::LatencyMarker { capture_ts_us: 7 },
+            ControlMsg::PausePcMedia { on: false },
         ]
     }
 

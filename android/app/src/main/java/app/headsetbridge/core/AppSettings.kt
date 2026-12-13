@@ -41,6 +41,10 @@ class AppSettings(context: Context) {
     val look: StateFlow<Look> = _look
 
     fun setPrivacyMode(v: Boolean) { _privacy.value = v; prefs.edit().putBoolean(PRIVACY, v).apply() }
+    private val _pausePc = MutableStateFlow(prefs.getBoolean(PAUSE_PC, true))
+    /** Pause the PC's own music and videos while this phone plays through it. */
+    val pausePcWhilePlaying: StateFlow<Boolean> = _pausePc
+    fun setPausePcWhilePlaying(v: Boolean) { _pausePc.value = v; prefs.edit().putBoolean(PAUSE_PC, v).apply() }
     fun setPauseWhenPcPlays(v: Boolean) { _pause.value = v; prefs.edit().putBoolean(PAUSE, v).apply() }
     fun setAutoConnect(v: Boolean) { _auto.value = v; prefs.edit().putBoolean(AUTO, v).apply() }
     fun setRemoteVolume(v: Float) { _volume.value = v; prefs.edit().putFloat(VOLUME, v).apply() }
@@ -65,6 +69,7 @@ class AppSettings(context: Context) {
         const val CHECK_UPDATES = "check_updates"
         const val AUTO_DOWNLOAD = "auto_download_updates"
         const val PAUSE = "pause_when_pc_plays"
+        const val PAUSE_PC = "pause_pc_while_playing"
         const val AUTO = "auto_connect"
         const val VOLUME = "remote_volume"
         const val MUTED = "remote_muted"
