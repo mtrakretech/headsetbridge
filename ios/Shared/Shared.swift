@@ -55,7 +55,20 @@ enum Shared {
         get { defaults.double(forKey: "liveAt") }
         set { defaults.set(newValue, forKey: "liveAt") }
     }
-    static var isLive: Bool { Date().timeIntervalSince1970 - liveAt < 2 }
+    /// The extension refreshes liveAt every half second while the broadcast runs, also in
+    /// silence, so the app never mistakes a quiet moment for the end of the broadcast.
+    static var isLive: Bool { Date().timeIntervalSince1970 - liveAt < 3 }
+    /// Whether the broadcast's own link to the PC is up (written by the extension).
+    static var liveConnected: Bool {
+        get { defaults.bool(forKey: "liveConnected") }
+        set { defaults.set(newValue, forKey: "liveConnected") }
+    }
+    /// 0 = low delay, 1 = balanced, 2 = most stable.
+    static var mode: Int {
+        get { defaults.object(forKey: "mode") as? Int ?? 1 }
+        set { defaults.set(newValue, forKey: "mode") }
+    }
+    static var latencyMode: LatencyMode { mode == 0 ? .low : mode == 2 ? .stable : .balanced }
 }
 
 extension UInt16 {

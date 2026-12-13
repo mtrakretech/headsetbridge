@@ -31,9 +31,12 @@ struct BroadcastButton: UIViewRepresentable {
         let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
         v.preferredExtension = Shared.broadcastId
         v.showsMicrophoneButton = false
-        if let b = v.subviews.compactMap({ $0 as? UIButton }).first {
-            b.imageView?.tintColor = .white
-            b.setImage(UIImage(systemName: "headphones.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 72)), for: .normal)
+        // Apple's own icon is hidden: the button stays as an invisible, full-size tap area,
+        // and SwiftUI draws our centered headphones under it.
+        for b in v.subviews.compactMap({ $0 as? UIButton }) {
+            b.setImage(UIImage(), for: .normal)
+            b.frame = v.bounds
+            b.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         }
         return v
     }
@@ -68,11 +71,19 @@ struct StreamTab: View {
             if m.live { SoundWave(level: m.level) }
             ZStack {
                 Circle().fill(m.live ? Color.green : Color.accentColor).frame(width: 150, height: 150)
-                BroadcastButton().frame(width: 96, height: 96)
+                Image(systemName: m.live ? "stop.fill" : "headphones")
+                    .font(.system(size: 64, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 150, height: 150, alignment: .center)
+                    .allowsHitTesting(false)
+                BroadcastButton().frame(width: 150, height: 150).clipShape(Circle())
             }
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
-            if m.pcName != nil && !m.live {
+            if m.live {
+                Label(m.liveConnected ? "Sending to your PC" : "Reconnecting to your PC…", systemImage: m.liveConnected ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                    .font(.footnote.weight(.medium)).foregroundStyle(m.liveConnected ? .green : .orange)
+            } else if m.pcName != nil {
                 Label(m.statusText, systemImage: m.connected ? "checkmark.circle.fill" : "exclamationmark.circle")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(m.connected ? .green : .orange)
@@ -81,10 +92,15 @@ struct StreamTab: View {
                 Text("Code on your PC: \(code)").font(.title3.monospaced().bold())
             }
             HStack {
-                if m.connected { Chip(text: "Wi-Fi") }
+                if m.connected || m.live { Chip(text: "Wi-Fi") }
+                Chip(text: ["Low delay", "Balanced", "Most stable"][min(2, max(0, m.mode))])
                 if m.rtt > 0 { Chip(text: String(format: "%.0f ms", m.rtt)) }
                 if m.muted { Chip(text: "Muted on PC") }
                 if m.pcSound { Chip(text: "PC sound on iPhone") }
+            }
+            if m.live {
+                Label("Turn the iPhone's volume all the way down: the PC still gets full sound, so you only hear it in your headset.", systemImage: "speaker.slash")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
             if m.connected || m.live { PcCard() }
             Spacer()
@@ -201,6 +217,16 @@ struct SettingsTab: View {
                     Toggle("Mute", isOn: $m.muted)
                 }
                 Section {
+                    Picker("Connection", selection: $m.mode) {
+                        Text("Low delay").tag(0)
+                        Text("Balanced").tag(1)
+                        Text("Most stable").tag(2)
+                    }
+                    Toggle("Auto-reconnect", isOn: $m.autoReconnect)
+                } header: { Text("Connection") } footer: {
+                    Text("Low delay suits videos and games on strong Wi-Fi. Most stable adds a little delay but rides out weak Wi-Fi. Applies the next time you start the broadcast.")
+                }
+                Section {
                     Toggle("PC sound on iPhone", isOn: Binding(get: { m.pcSound }, set: { m.setPcSound($0) }))
                         .disabled(!m.connected)
                 } footer: { Text("Plays your PC's sound through the iPhone, also with the app in the background.") }
@@ -214,6 +240,10 @@ struct SettingsTab: View {
                 Section("Updates") {
                     Text("New versions arrive through TestFlight automatically.")
                     Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
+                }
+                Section("Tips") {
+                    Text("To hear the sound only in your headset, turn the iPhone's volume all the way down while broadcasting.")
+                    Text("Keep HeadsetBridge running on the PC, and the iPhone and PC on the same Wi-Fi or hotspot.")
                 }
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")

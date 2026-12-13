@@ -14,6 +14,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var frame = 1920
     private let queue = DispatchQueue(label: "hb.broadcast")
     private var lastPublish = Date.distantPast
+    private var heartbeat: DispatchSourceTimer?
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         guard let host = Shared.host else {
@@ -23,17 +24,36 @@ final class SampleHandler: RPBroadcastSampleHandler {
         do {
             let s = try HbSender(dataDir: Shared.dataDir, deviceName: UIDevice.current.name)
             try s.connect(host: host, port: Shared.port, pinnedFingerprintHex: Shared.fingerprint)
-            frame = Int(s.frameSamples(mode: .balanced))
-            s.startStream(mode: .balanced)
+            let mode = Shared.latencyMode
+            frame = Int(s.frameSamples(mode: mode))
+            s.startStream(mode: mode)
             s.setRemoteVolume(volume: Shared.volume)
             s.setRemoteMute(muted: Shared.muted)
             sender = s
+            startHeartbeat()
         } catch {
             finish("Couldn't reach your PC: \(error.localizedDescription)")
         }
     }
 
+    /// Tells the app the broadcast is alive every half second, even when nothing is playing.
+    private func startHeartbeat() {
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: 0.5)
+        t.setEventHandler { [weak self] in
+            guard let self, let sender = self.sender else { return }
+            Shared.liveAt = Date().timeIntervalSince1970
+            Shared.liveRtt = sender.stats().rttMs
+            if case .connected = sender.state() { Shared.liveConnected = true } else { Shared.liveConnected = false }
+            if Date().timeIntervalSince(self.lastPublish) > 0.5 { Shared.liveLevel = 0 }
+        }
+        t.resume()
+        heartbeat = t
+    }
+
     override func broadcastFinished() {
+        heartbeat?.cancel()
+        heartbeat = nil
         queue.sync {
             sender?.stopStream()
             sender?.disconnect()

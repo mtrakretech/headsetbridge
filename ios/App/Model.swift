@@ -23,6 +23,11 @@ final class Model: NSObject, ObservableObject {
     @Published var volume: Float = Shared.volume { didSet { Shared.volume = volume; sender?.setRemoteVolume(volume: volume) } }
     @Published var muted: Bool = Shared.muted { didSet { Shared.muted = muted; sender?.setRemoteMute(muted: muted) } }
     @Published var pcName: String? = Shared.pcName
+    @Published var mode: Int = Shared.mode { didSet { Shared.mode = mode } }
+    @Published var autoReconnect: Bool = UserDefaults.standard.object(forKey: "autoReconnect") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
+    }
+    @Published var liveConnected = false
     @Published var error: String?
     // What the PC's media player shows, and its volume (from the PC).
     @Published var pcTitle = ""
@@ -52,11 +57,16 @@ final class Model: NSObject, ObservableObject {
 
     private func tick() {
         live = Shared.isLive
+        liveConnected = Shared.liveConnected
         // While the broadcast runs, the extension owns the connection to the PC; the app
-        // steps aside (unless it plays PC sound) so the two never fight.
+        // steps aside (unless it plays PC sound) so the two never fight over the same phone.
         if live != wasLive {
             wasLive = live
-            if live && !pcSound { sender?.disconnect() } else if !live { reconnect() }
+            if live {
+                if !pcSound { sender?.disconnect(); state = .idle }
+            } else if autoReconnect {
+                reconnect()
+            }
         }
         if connected, Date().timeIntervalSince(lastBattery) > 60 {
             lastBattery = Date()
@@ -130,7 +140,10 @@ final class Model: NSObject, ObservableObject {
         let before = lastState
         lastState = s
         state = s
-        if case .connected = before, case .disconnected = s, !live { notify("Lost connection to your PC", "HeadsetBridge keeps trying to reconnect.") }
+        // While the broadcast runs the app has stepped aside on purpose: its own link dropping is
+        // not news, and showing it is what made the screen flip between "connected" and "can't connect".
+        if live && !pcSound { return }
+        if case .connected = before, case .disconnected = s { notify("Lost connection to your PC", "HeadsetBridge keeps trying to reconnect.") }
         if case .rejected = s { notify("Your PC refused this iPhone", "Pick the PC again on the PCs tab and approve it on the PC.") }
         if case .awaitingApproval(let code) = s { notify("Approve on your PC", "Code \(code)") }
         if case .connected = s, let fp = sender?.serverFingerprintHex() {
