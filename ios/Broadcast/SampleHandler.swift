@@ -55,6 +55,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
         guard let sender, let desc = CMSampleBufferGetFormatDescription(buffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return }
         var inAsbd = asbd.pointee
+        // Some iPhones hand app audio over as big-endian 16-bit: describe it as native and
+        // swap the bytes after copying.
+        let bigEndian = inAsbd.mFormatFlags & kAudioFormatFlagIsBigEndian != 0
+        if bigEndian { inAsbd.mFormatFlags &= ~kAudioFormatFlagIsBigEndian }
         guard let inFormat = AVAudioFormat(streamDescription: &inAsbd) else { return }
         if converterIn != inFormat {
             converter = AVAudioConverter(from: inFormat, to: out)
@@ -66,6 +70,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         inBuf.frameLength = count
         let ok = CMSampleBufferCopyPCMDataIntoAudioBufferList(buffer, at: 0, frameCount: Int32(count), into: inBuf.mutableAudioBufferList)
         guard ok == noErr else { return }
+        if bigEndian && inAsbd.mBitsPerChannel == 16 {
+            for b in UnsafeMutableAudioBufferListPointer(inBuf.mutableAudioBufferList) {
+                guard let d = b.mData?.assumingMemoryBound(to: UInt16.self) else { continue }
+                for i in 0..<Int(b.mDataByteSize) / 2 { d[i] = d[i].byteSwapped }
+            }
+        }
         let cap = AVAudioFrameCount(Double(count) * 48_000 / inFormat.sampleRate) + 32
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: cap) else { return }
         var fed = false

@@ -15,6 +15,7 @@ struct HeadsetBridgeApp: App {
             .onAppear {
                 model.startDiscovery()
                 model.reconnect()
+                model.askNotifications()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 model.startDiscovery()
@@ -85,6 +86,7 @@ struct StreamTab: View {
                 if m.muted { Chip(text: "Muted on PC") }
                 if m.pcSound { Chip(text: "PC sound on iPhone") }
             }
+            if m.connected || m.live { PcCard() }
             Spacer()
         }
         .padding()
@@ -98,6 +100,41 @@ struct StreamTab: View {
         if m.live { return "Tap the button again, then Stop Broadcast, to end." }
         if m.pcName == nil { return "Go to the PCs tab and choose the computer running HeadsetBridge." }
         return "Tap the button, then Start Broadcast. Only sound is sent, never your screen."
+    }
+}
+
+/// What's playing on the PC, with play/pause/skip and the PC's volume.
+struct PcCard: View {
+    @EnvironmentObject var m: Model
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "desktopcomputer")
+                Text(m.pcTitle.isEmpty ? "Nothing playing on the PC" : m.pcTitle).font(.headline).lineLimit(1)
+                Spacer()
+            }
+            if !m.pcArtist.isEmpty { Text(m.pcArtist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+            if m.pcLength > 0 {
+                ProgressView(value: Double(min(m.pcPosition, m.pcLength)), total: Double(m.pcLength))
+            }
+            HStack(spacing: 36) {
+                Spacer()
+                Button { m.pcMedia(.previous) } label: { Image(systemName: "backward.fill") }
+                Button { m.pcMedia(.playPause) } label: { Image(systemName: m.pcIsPlaying ? "pause.fill" : "play.fill").font(.title) }
+                Button { m.pcMedia(.next) } label: { Image(systemName: "forward.fill") }
+                Spacer()
+            }
+            .font(.title2)
+            HStack {
+                Image(systemName: m.pcMuted ? "speaker.slash.fill" : "speaker.fill")
+                Slider(value: Binding(get: { m.pcVolume }, set: { m.setPcVolume($0) }), in: 0...1)
+                Image(systemName: "speaker.wave.3.fill")
+            }
+            .foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.secondary.opacity(0.12)))
+        .padding(.horizontal)
     }
 }
 
