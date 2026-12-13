@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import UIKit
 import UserNotifications
 
@@ -33,6 +34,13 @@ final class Model: NSObject, ObservableObject {
     @Published var pcLength: UInt64 = 0
     @Published var pcVolume: Float = 1
     @Published var pcMuted = false
+    @Published var mode: Int = Shared.mode { didSet { Shared.mode = mode } }
+    @Published var headsetOnly: Bool = Shared.headsetOnly { didSet { Shared.headsetOnly = headsetOnly } }
+    @Published var autoReconnect: Bool = UserDefaults.standard.object(forKey: "autoReconnect") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
+    }
+    private var dropTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
     private var wasLive = false
     private var lastBattery = Date.distantPast
     private var lastState: ConnState = .idle
@@ -56,7 +64,13 @@ final class Model: NSObject, ObservableObject {
         // steps aside (unless it plays PC sound) so the two never fight.
         if live != wasLive {
             wasLive = live
-            if live && !pcSound { sender?.disconnect() } else if !live { reconnect() }
+            if live {
+                if !pcSound { sender?.disconnect() }
+                if headsetOnly { SystemVolume.silence() }
+            } else {
+                SystemVolume.restore()
+                reconnect()
+            }
         }
         if connected, Date().timeIntervalSince(lastBattery) > 60 {
             lastBattery = Date()
@@ -100,8 +114,17 @@ final class Model: NSObject, ObservableObject {
         connect(FoundPc(name: host, host: host, port: port))
     }
 
-    func reconnect() {
+    /// Connects to the saved PC. Does nothing while a connection is already up or under way
+    /// (unless forced by "Try again"), so repeated calls never tear down a good connection.
+    func reconnect(force: Bool = false) {
         guard let host = Shared.host else { return }
+        if live && !pcSound { return }
+        if !force {
+            switch state {
+            case .connecting, .awaitingApproval, .connected: return
+            default: break
+            }
+        }
         if case .rejected = state { Shared.fingerprint = nil }
         error = nil
         do {
@@ -114,6 +137,13 @@ final class Model: NSObject, ObservableObject {
         } catch {
             self.error = "Couldn't connect: \(error.localizedDescription)"
         }
+    }
+
+    func disconnect() {
+        retryTask?.cancel()
+        setPcSound(false)
+        sender?.disconnect()
+        state = .idle
     }
 
     func forget() {
@@ -129,8 +159,27 @@ final class Model: NSObject, ObservableObject {
     fileprivate func stateChanged(_ s: ConnState) {
         let before = lastState
         lastState = s
+        // A short Wi-Fi hiccup should not flash "can't reach the PC": keep showing the
+        // connection for a few seconds while the core reconnects, and only then say so.
+        if case .disconnected = s, case .connected = before {
+            dropTask?.cancel()
+            dropTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.dropTask = nil
+                if case .connected = self.lastState { return }
+                self.state = self.lastState
+                guard case .disconnected = self.lastState else { return }
+                if !self.live { self.notify("Lost connection to your PC", "HeadsetBridge keeps trying to reconnect.") }
+                self.scheduleRetry()
+            }
+            return
+        }
+        if case .connecting = s, case .connected = state, dropTask != nil { return }
+        dropTask?.cancel()
+        dropTask = nil
         state = s
-        if case .connected = before, case .disconnected = s, !live { notify("Lost connection to your PC", "HeadsetBridge keeps trying to reconnect.") }
+        if case .disconnected = s { scheduleRetry() }
         if case .rejected = s { notify("Your PC refused this iPhone", "Pick the PC again on the PCs tab and approve it on the PC.") }
         if case .awaitingApproval(let code) = s { notify("Approve on your PC", "Code \(code)") }
         if case .connected = s, let fp = sender?.serverFingerprintHex() {
@@ -138,6 +187,17 @@ final class Model: NSObject, ObservableObject {
             sender?.setRemoteVolume(volume: volume)
             sender?.setRemoteMute(muted: muted)
             if pcSound { sender?.requestPcAudio(on: true) }
+        }
+    }
+
+    /// Keeps trying every few seconds while the PC can't be reached.
+    private func scheduleRetry() {
+        guard autoReconnect else { return }
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled, case .disconnected = self.state else { return }
+            self.reconnect()
         }
     }
 
@@ -247,6 +307,44 @@ private final class Listener: HbListener, @unchecked Sendable {
     }
     func onPcProgress(positionMs: UInt64, lengthMs: UInt64) { Task { @MainActor in model?.progress(positionMs, lengthMs) } }
     func onPcVolume(level: Float, muted: Bool) { Task { @MainActor in model?.volume(level, muted) } }
+}
+
+/// The iPhone's own media volume. Apple offers no API to set it, only the system volume
+/// slider, so we use that: turned down while streaming (the broadcast still captures the
+/// sound at full level, so the headset is unaffected), and put back afterwards.
+@MainActor
+enum SystemVolume {
+    private static let view: MPVolumeView = {
+        let v = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 10, height: 10))
+        v.alpha = 0.01
+        return v
+    }()
+    private static var slider: UISlider? { view.subviews.compactMap { $0 as? UISlider }.first }
+
+    static func attach() {
+        guard view.superview == nil,
+              let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        w.addSubview(view)
+    }
+
+    static func silence() {
+        attach()
+        let now = AVAudioSession.sharedInstance().outputVolume
+        if now > 0 { Shared.savedVolume = now }
+        set(0)
+    }
+
+    static func restore() {
+        let v = Shared.savedVolume
+        guard v > 0 else { return }
+        Shared.savedVolume = -1
+        attach()
+        set(v)
+    }
+
+    private static func set(_ v: Float) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { slider?.value = v }
+    }
 }
 
 /// Plays the PC's sound on the iPhone (keeps running in the background: audio background mode).

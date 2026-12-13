@@ -25,19 +25,29 @@ struct HeadsetBridgeApp: App {
     }
 }
 
-/// Apple's "Start Broadcast" button, preset to our extension (only shows our app's sound option).
+/// Apple's "Start Broadcast" button, preset to our extension (only shows our app's sound
+/// option). Its own image is removed and the button stretched over the whole circle: the
+/// headset icon is drawn by SwiftUI underneath, so it sits exactly in the middle and the
+/// whole circle is tappable.
 struct BroadcastButton: UIViewRepresentable {
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
-        let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
+        let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 150, height: 150))
         v.preferredExtension = Shared.broadcastId
         v.showsMicrophoneButton = false
-        if let b = v.subviews.compactMap({ $0 as? UIButton }).first {
-            b.imageView?.tintColor = .white
-            b.setImage(UIImage(systemName: "headphones.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 72)), for: .normal)
-        }
+        v.backgroundColor = .clear
+        fit(v)
         return v
     }
-    func updateUIView(_ v: RPSystemBroadcastPickerView, context: Context) {}
+    func updateUIView(_ v: RPSystemBroadcastPickerView, context: Context) { fit(v) }
+
+    private func fit(_ v: RPSystemBroadcastPickerView) {
+        for b in v.subviews.compactMap({ $0 as? UIButton }) {
+            b.setImage(UIImage(), for: .normal)
+            b.setImage(UIImage(), for: .highlighted)
+            b.frame = v.bounds
+            b.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+    }
 }
 
 struct SoundWave: View {
@@ -68,8 +78,14 @@ struct StreamTab: View {
             if m.live { SoundWave(level: m.level) }
             ZStack {
                 Circle().fill(m.live ? Color.green : Color.accentColor).frame(width: 150, height: 150)
-                BroadcastButton().frame(width: 96, height: 96)
+                    .shadow(color: (m.live ? Color.green : Color.accentColor).opacity(0.4), radius: 14)
+                Image(systemName: "headphones")
+                    .font(.system(size: 64, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .allowsHitTesting(false)
+                BroadcastButton().frame(width: 150, height: 150).clipShape(Circle())
             }
+            .frame(width: 150, height: 150)
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(subtitle).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
             if m.pcName != nil && !m.live {
@@ -85,6 +101,7 @@ struct StreamTab: View {
                 if m.rtt > 0 { Chip(text: String(format: "%.0f ms", m.rtt)) }
                 if m.muted { Chip(text: "Muted on PC") }
                 if m.pcSound { Chip(text: "PC sound on iPhone") }
+                if m.live && m.headsetOnly { Chip(text: "Headset only") }
             }
             if m.connected || m.live { PcCard() }
             Spacer()
@@ -162,7 +179,8 @@ struct PcsTab: View {
                         if case .awaitingApproval(let code) = m.state {
                             Text("On your PC, approve this iPhone. Code: \(code)").font(.title3.monospaced())
                         }
-                        if !m.connected { Button("Try again") { m.reconnect() } }
+                        if !m.connected { Button("Try again") { m.reconnect(force: true) } }
+                        else { Button("Disconnect") { m.disconnect() } }
                         Button("Forget this PC", role: .destructive) { m.forget() }
                     }
                 }
@@ -200,6 +218,26 @@ struct SettingsTab: View {
                     }
                     Toggle("Mute", isOn: $m.muted)
                 }
+                Section {
+                    Toggle("Sound only in the headset", isOn: $m.headsetOnly)
+                } footer: {
+                    Text("While streaming, the iPhone's own speaker is turned down so you hear the sound only in the headset. Your volume comes back when you stop.")
+                }
+                Section {
+                    Picker("Stream mode", selection: $m.mode) {
+                        Text("Low delay").tag(0)
+                        Text("Balanced").tag(1)
+                        Text("Stable").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                } header: { Text("Stream mode") } footer: {
+                    Text("Low delay for videos and games on good Wi-Fi. Stable if the sound cuts out. Applies the next time you start a broadcast.")
+                }
+                Section {
+                    Toggle("Reconnect automatically", isOn: $m.autoReconnect)
+                    if let host = Shared.host { LabeledContent("PC address", value: "\(host):\(Shared.port)") }
+                    if m.rtt > 0 { LabeledContent("Delay", value: String(format: "%.0f ms", m.rtt)) }
+                } header: { Text("Connection") }
                 Section {
                     Toggle("PC sound on iPhone", isOn: Binding(get: { m.pcSound }, set: { m.setPcSound($0) }))
                         .disabled(!m.connected)

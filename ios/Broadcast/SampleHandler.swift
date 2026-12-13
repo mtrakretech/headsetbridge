@@ -14,6 +14,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var frame = 1920
     private let queue = DispatchQueue(label: "hb.broadcast")
     private var lastPublish = Date.distantPast
+    private var heartbeat: DispatchSourceTimer?
+    private var mode: LatencyMode { [LatencyMode.low, .balanced, .stable][min(2, max(0, Shared.mode))] }
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         guard let host = Shared.host else {
@@ -23,17 +25,23 @@ final class SampleHandler: RPBroadcastSampleHandler {
         do {
             let s = try HbSender(dataDir: Shared.dataDir, deviceName: UIDevice.current.name)
             try s.connect(host: host, port: Shared.port, pinnedFingerprintHex: Shared.fingerprint)
-            frame = Int(s.frameSamples(mode: .balanced))
-            s.startStream(mode: .balanced)
+            frame = Int(s.frameSamples(mode: mode))
+            s.startStream(mode: mode)
             s.setRemoteVolume(volume: Shared.volume)
             s.setRemoteMute(muted: Shared.muted)
             sender = s
+            Shared.broadcasting = true
+            Shared.liveAt = Date().timeIntervalSince1970
+            startHeartbeat()
         } catch {
             finish("Couldn't reach your PC: \(error.localizedDescription)")
         }
     }
 
     override func broadcastFinished() {
+        heartbeat?.cancel()
+        heartbeat = nil
+        Shared.broadcasting = false
         queue.sync {
             sender?.stopStream()
             sender?.disconnect()
@@ -45,6 +53,19 @@ final class SampleHandler: RPBroadcastSampleHandler {
     override func processSampleBuffer(_ buffer: CMSampleBuffer, with type: RPSampleBufferType) {
         guard type == .audioApp else { return }
         queue.sync { handle(buffer) }
+    }
+
+    /// Tells the app "still broadcasting" twice a second, also while nothing is playing.
+    private func startHeartbeat() {
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: 0.5)
+        t.setEventHandler { [weak self] in
+            guard let sender = self?.sender else { return }
+            Shared.liveAt = Date().timeIntervalSince1970
+            Shared.liveRtt = sender.stats().rttMs
+        }
+        t.resume()
+        heartbeat = t
     }
 
     private func finish(_ why: String) {
