@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import UIKit
+import UserNotifications
 
 struct FoundPc: Identifiable, Hashable {
     var id: String { name }
@@ -23,6 +24,18 @@ final class Model: NSObject, ObservableObject {
     @Published var muted: Bool = Shared.muted { didSet { Shared.muted = muted; sender?.setRemoteMute(muted: muted) } }
     @Published var pcName: String? = Shared.pcName
     @Published var error: String?
+    // What the PC's media player shows, and its volume (from the PC).
+    @Published var pcTitle = ""
+    @Published var pcArtist = ""
+    @Published var pcApp = ""
+    @Published var pcIsPlaying = false
+    @Published var pcPosition: UInt64 = 0
+    @Published var pcLength: UInt64 = 0
+    @Published var pcVolume: Float = 1
+    @Published var pcMuted = false
+    private var wasLive = false
+    private var lastBattery = Date.distantPast
+    private var lastState: ConnState = .idle
 
     private var sender: HbSender?
     private var browser: NetServiceBrowser?
@@ -39,6 +52,21 @@ final class Model: NSObject, ObservableObject {
 
     private func tick() {
         live = Shared.isLive
+        // While the broadcast runs, the extension owns the connection to the PC; the app
+        // steps aside (unless it plays PC sound) so the two never fight.
+        if live != wasLive {
+            wasLive = live
+            if live && !pcSound { sender?.disconnect() } else if !live { reconnect() }
+        }
+        if connected, Date().timeIntervalSince(lastBattery) > 60 {
+            lastBattery = Date()
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let lvl = UIDevice.current.batteryLevel
+            if lvl >= 0 {
+                let st = UIDevice.current.batteryState
+                sender?.battery(percent: UInt8(lvl * 100), charging: st == .charging || st == .full)
+            }
+        }
         level = live ? Shared.liveLevel : (sender?.level() ?? 0)
         rtt = live ? Shared.liveRtt : (sender?.stats().rttMs ?? 0)
     }
@@ -74,6 +102,7 @@ final class Model: NSObject, ObservableObject {
 
     func reconnect() {
         guard let host = Shared.host else { return }
+        if case .rejected = state { Shared.fingerprint = nil }
         error = nil
         do {
             if sender == nil {
@@ -98,13 +127,44 @@ final class Model: NSObject, ObservableObject {
     }
 
     fileprivate func stateChanged(_ s: ConnState) {
+        let before = lastState
+        lastState = s
         state = s
+        if case .connected = before, case .disconnected = s, !live { notify("Lost connection to your PC", "HeadsetBridge keeps trying to reconnect.") }
+        if case .rejected = s { notify("Your PC refused this iPhone", "Pick the PC again on the PCs tab and approve it on the PC.") }
+        if case .awaitingApproval(let code) = s { notify("Approve on your PC", "Code \(code)") }
         if case .connected = s, let fp = sender?.serverFingerprintHex() {
             Shared.fingerprint = fp
             sender?.setRemoteVolume(volume: volume)
             sender?.setRemoteMute(muted: muted)
             if pcSound { sender?.requestPcAudio(on: true) }
         }
+    }
+
+    // MARK: PC media and volume
+
+    func pcMedia(_ cmd: MediaCmd) { sender?.mediaCommand(cmd: cmd) }
+    func setPcVolume(_ v: Float) { pcVolume = v; sender?.setPcVolume(level: v) }
+
+    fileprivate func nowPlaying(app: String, title: String, artist: String, playing: Bool) {
+        pcApp = app; pcTitle = title; pcArtist = artist; pcIsPlaying = playing
+    }
+    fileprivate func progress(_ pos: UInt64, _ len: UInt64) { pcPosition = pos; pcLength = len }
+    fileprivate func volume(_ level: Float, _ muted: Bool) { pcVolume = level; pcMuted = muted }
+
+    // MARK: Notifications (connection problems, approval needed)
+
+    func askNotifications() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func notify(_ title: String, _ body: String) {
+        guard UIApplication.shared.applicationState != .active else { return }
+        let c = UNMutableNotificationContent()
+        c.title = title
+        c.body = body
+        c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "hb-state", content: c, trigger: nil))
     }
 
     // MARK: PC sound on iPhone
@@ -128,11 +188,47 @@ extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
     }
 
     nonisolated func netServiceDidResolveAddress(_ s: NetService) {
+        // Prefer the PC's IPv4 address: it always works, and the broadcast extension then
+        // needs no name lookup. Fall back to the .local name.
+        let ip = s.addresses?.compactMap(Model.ipv4).first
         Task { @MainActor in
-            guard let host = s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
+            guard let host = ip ?? s.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return }
             let pc = FoundPc(name: s.name, host: host, port: UInt16(s.port))
-            if !found.contains(pc) { found.append(pc) }
+            found.removeAll { $0.name == pc.name }
+            found.append(pc)
+            // The saved PC moved to a new address: follow it.
+            if pc.name == Shared.pcName, Shared.host != pc.host {
+                Shared.host = pc.host
+                Shared.port = pc.port
+                reconnect()
+            }
             resolving.removeAll { $0 == s }
+        }
+    }
+}
+
+extension Model {
+    nonisolated static func ipv4(_ data: Data) -> String? {
+        data.withUnsafeBytes { raw -> String? in
+            guard raw.count >= MemoryLayout<sockaddr_in>.size else { return nil }
+            let sa = raw.load(as: sockaddr_in.self)
+            guard sa.sin_family == sa_family_t(AF_INET) else { return nil }
+            var addr = sa.sin_addr
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: buf)
+        }
+    }
+
+    /// Words for the current connection state, shown on both tabs.
+    var statusText: String {
+        switch state {
+        case .idle: return pcName == nil ? "No PC chosen" : "Not connected"
+        case .connecting: return "Connecting…"
+        case .awaitingApproval: return "Approve this iPhone on your PC"
+        case .connected: return "Connected"
+        case .disconnected: return "Can't reach the PC — retrying"
+        case .rejected: return "The PC refused this iPhone"
         }
     }
 }
@@ -145,9 +241,12 @@ private final class Listener: HbListener, @unchecked Sendable {
     func onPcAudio(playing: Bool) {}
     func onMediaCommand(cmd: MediaCmd) {}
     func onPcStream(active: Bool) {}
-    func onPcNowPlaying(app: String, title: String, artist: String, playing: Bool) {}
-    func onPcProgress(positionMs: UInt64, lengthMs: UInt64) {}
-    func onPcVolume(level: Float, muted: Bool) {}
+
+    func onPcNowPlaying(app: String, title: String, artist: String, playing: Bool) {
+        Task { @MainActor in model?.nowPlaying(app: app, title: title, artist: artist, playing: playing) }
+    }
+    func onPcProgress(positionMs: UInt64, lengthMs: UInt64) { Task { @MainActor in model?.progress(positionMs, lengthMs) } }
+    func onPcVolume(level: Float, muted: Bool) { Task { @MainActor in model?.volume(level, muted) } }
 }
 
 /// Plays the PC's sound on the iPhone (keeps running in the background: audio background mode).

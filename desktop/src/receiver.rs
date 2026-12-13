@@ -210,8 +210,10 @@ async fn run(
     let mut pc_np: Option<NowPlaying> = None;
     let mut pc_progress: Option<(u64, u64)> = None;
     let mut pc_vol: Option<(f32, bool)> = None;
-    // Latest connection id per online phone; an older connection's Offline is ignored.
-    let mut online: HashMap<Fingerprint, u64> = HashMap::new();
+    // Live connections per phone. A phone can hold more than one (an iPhone's app and its
+    // broadcast extension, or a new connection before the old one timed out); it is offline
+    // only when the last one ends.
+    let mut online: HashMap<Fingerprint, std::collections::HashSet<u64>> = HashMap::new();
     let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
     let mut share = PcShare::default();
     // Settings change many times a second while a slider is dragged: write them at most
@@ -298,7 +300,7 @@ async fn run(
                         dirty = true;
                     }
                     ReceiverEvent::PhoneOnline { fp, conn, name } => {
-                        online.insert(fp, conn);
+                        online.entry(fp).or_default().insert(conn);
                         let hex = fp.to_hex();
                         let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
                         let muted = settings.muted_phones.contains(&hex);
@@ -320,10 +322,10 @@ async fn run(
                         }
                     }
                     ReceiverEvent::PhoneOffline { fp, conn } => {
-                        if online.get(&fp) != Some(&conn) {
+                        if !still_online_after(&mut online, fp, conn) {
+                            // Other connections of this phone are still alive.
                             continue;
                         }
-                        online.remove(&fp);
                         share.set(fp, false, &server, &dg_tx, &settings, &dir);
                         if let Some(p) = pipelines.remove(&fp) {
                             p.stop.store(true, Ordering::Relaxed);
@@ -675,6 +677,20 @@ fn mono_us(start: Instant) -> u64 {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Forgets connection `conn` of `fp`; true when it was the phone's last one.
+fn still_online_after(online: &mut HashMap<Fingerprint, std::collections::HashSet<u64>>, fp: Fingerprint, conn: u64) -> bool {
+    let Some(set) = online.get_mut(&fp) else { return false };
+    if !set.remove(&conn) {
+        return false;
+    }
+    if set.is_empty() {
+        online.remove(&fp);
+        true
+    } else {
+        false
+    }
+}
+
 fn spawn_pipeline(
     fp: Fingerprint,
     name: String,
@@ -804,6 +820,18 @@ fn spawn_pipeline(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn phone_stays_online_while_another_connection_lives() {
+        let fp = hb_core::identity::Fingerprint::of(b"phone");
+        let mut online: HashMap<Fingerprint, std::collections::HashSet<u64>> = HashMap::new();
+        online.entry(fp).or_default().insert(1); // broadcast extension
+        online.entry(fp).or_default().insert(2); // the app
+        assert!(!still_online_after(&mut online, fp, 2), "the app leaving must not end the stream");
+        assert!(!still_online_after(&mut online, fp, 2), "a repeated offline is ignored");
+        assert!(still_online_after(&mut online, fp, 1));
+    }
+
     use super::*;
 
     fn fp(b: u8) -> Fingerprint {

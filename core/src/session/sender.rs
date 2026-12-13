@@ -308,6 +308,17 @@ pub struct SenderSupervisor {
 impl SenderSupervisor {
     /// Starts the background connect loop. Must be called inside a tokio runtime.
     pub fn spawn(addr: SocketAddr, id: DeviceIdentity, server_fp: Option<Fingerprint>, device_name: String) -> SenderSupervisor {
+        Self::spawn_to(Target::Addr(addr), id, server_fp, device_name)
+    }
+
+    /// Like `spawn`, but looks `host` up again before every attempt (the PC's address may
+    /// change, or a `.local` name may resolve differently) and tries each address it gets,
+    /// IPv4 first.
+    pub fn spawn_host(host: String, port: u16, id: DeviceIdentity, server_fp: Option<Fingerprint>, device_name: String) -> SenderSupervisor {
+        Self::spawn_to(Target::Host(host, port), id, server_fp, device_name)
+    }
+
+    fn spawn_to(target: Target, id: DeviceIdentity, server_fp: Option<Fingerprint>, device_name: String) -> SenderSupervisor {
         let (inbox_tx, inbox) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             session: Mutex::new(None),
@@ -320,7 +331,7 @@ impl SenderSupervisor {
             inbox_tx,
             inbox: Mutex::new(Some(inbox)),
         });
-        tokio::spawn(run(shared.clone(), addr, id, device_name));
+        tokio::spawn(run(shared.clone(), target, id, device_name));
         SenderSupervisor { shared }
     }
 
@@ -423,14 +434,56 @@ impl SenderSupervisor {
     }
 }
 
-async fn run(shared: Arc<Shared>, addr: SocketAddr, id: DeviceIdentity, name: String) {
+#[derive(Clone)]
+enum Target {
+    Addr(SocketAddr),
+    Host(String, u16),
+}
+
+/// Addresses to try, IPv4 first: the PC listens on IPv4 for sure, and `.local` names often
+/// resolve to an IPv6 link-local address first.
+pub fn order_addrs(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addrs.sort_by_key(|a| a.is_ipv6());
+    addrs.dedup();
+    addrs
+}
+
+async fn resolve(t: &Target) -> Vec<SocketAddr> {
+    match t {
+        Target::Addr(a) => vec![*a],
+        Target::Host(h, p) => {
+            let q = (h.clone(), *p);
+            let found = tokio::task::spawn_blocking(move || {
+                use std::net::ToSocketAddrs;
+                q.to_socket_addrs().map(|i| i.collect::<Vec<_>>()).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            order_addrs(found)
+        }
+    }
+}
+
+async fn open_any(addrs: &[SocketAddr], id: &DeviceIdentity, pin: Option<Fingerprint>, name: &str) -> Result<PendingSession, SessionError> {
+    let mut last = SessionError::Unexpected("PC address not found".into());
+    for a in addrs {
+        match SenderSession::open(*a, id, pin, name).await {
+            Ok(p) => return Ok(p),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+async fn run(shared: Arc<Shared>, target: Target, id: DeviceIdentity, name: String) {
     let mut shutdown = shared.shutdown.subscribe();
     let mut backoff = Duration::from_millis(500);
     while !*shutdown.borrow() {
         shared.state.send_replace(ConnState::Connecting);
         let pin = *shared.server_fp.lock().unwrap();
         let attempt = async {
-            let pending = SenderSession::open(addr, &id, pin, &name).await?;
+            let addrs = resolve(&target).await;
+            let pending = open_any(&addrs, &id, pin, &name).await?;
             if pin.is_none() {
                 shared.state.send_replace(ConnState::AwaitingApproval { code: pending.pairing_code() });
             }
@@ -508,4 +561,16 @@ async fn run(shared: Arc<Shared>, addr: SocketAddr, id: DeviceIdentity, name: St
         backoff = (backoff * 2).min(Duration::from_secs(5));
     }
     shared.state.send_replace(ConnState::Disconnected);
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::order_addrs;
+
+    #[test]
+    fn ipv4_comes_first() {
+        let v6: std::net::SocketAddr = "[fe80::1]:47820".parse().unwrap();
+        let v4: std::net::SocketAddr = "192.168.1.4:47820".parse().unwrap();
+        assert_eq!(order_addrs(vec![v6, v4, v4]), vec![v4, v6]);
+    }
 }

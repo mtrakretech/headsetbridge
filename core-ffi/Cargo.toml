@@ -14,10 +14,12 @@ path = "uniffi-bindgen.rs"
 
 [dependencies]
 hb-core = { path = "../core" }
-jni-sys = "0.4.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uniffi = { version = "0.33", features = ["cli"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4.1"
 
 [dev-dependencies]
 tempfile = "3"

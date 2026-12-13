@@ -7,7 +7,6 @@ mod jni_hot;
 use hb_core::audio::{AudioConfig, LatencyMode as CoreMode};
 use hb_core::identity::{DeviceIdentity, Fingerprint};
 use hb_core::session::{ConnState as CoreState, SenderSupervisor};
-use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -152,11 +151,14 @@ impl HbSender {
     /// Starts (or restarts) the connection loop. `pinned_fingerprint_hex = None` pairs
     /// with trust-on-first-use; the PC must approve and both screens show the same code.
     pub fn connect(&self, host: String, port: u16, pinned_fingerprint_hex: Option<String>) -> Result<(), HbError> {
-        let addr: SocketAddr = (host.as_str(), port).to_socket_addrs().map_err(fail)?.next().ok_or_else(|| fail("no address for host"))?;
+        let host = host.trim().trim_end_matches('.').to_string();
+        if host.is_empty() {
+            return Err(fail("no PC address"));
+        }
         let pin = pinned_fingerprint_hex.map(|h| Fingerprint::from_hex(&h)).transpose().map_err(fail)?;
         self.disconnect();
         let _guard = self.rt.enter();
-        let sup = SenderSupervisor::spawn(addr, self.id.clone(), pin, self.device_name.clone());
+        let sup = SenderSupervisor::spawn_host(host, port, self.id.clone(), pin, self.device_name.clone());
         let mut states = sup.subscribe();
         if let Some(mut inbox) = sup.take_inbox() {
             let l = self.listener.clone();

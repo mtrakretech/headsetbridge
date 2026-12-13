@@ -15,7 +15,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const PAIRING_TIMEOUT: Duration = Duration::from_secs(30);
+/// Long enough to walk to the PC and click Approve.
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PENDING_PAIRINGS: usize = 4;
 const AUDIO_QUEUE: usize = 512;
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
@@ -90,8 +91,12 @@ impl ReceiverServer {
         // TLS accepts any client certificate; trust is enforced after `Hello` so unknown
         // phones can be shown to the user for approval.
         let cfg = server_config(&id, Arc::new(|_: &Fingerprint| true));
-        let addr: SocketAddr = ([0, 0, 0, 0], port).into();
-        let endpoint = quinn::Endpoint::server(cfg, addr)?;
+        // Both IPv6 and IPv4 (a dual-stack socket), so phones that resolve the PC's name to
+        // an IPv6 address connect too; plain IPv4 if this system has no IPv6.
+        let endpoint = match dual_stack(port).and_then(|sock| quinn::Endpoint::new(Default::default(), Some(cfg.clone()), sock, Arc::new(quinn::TokioRuntime))) {
+            Ok(ep) => ep,
+            Err(_) => quinn::Endpoint::server(cfg, SocketAddr::from(([0, 0, 0, 0], port)))?,
+        };
         let (tx, rx) = mpsc::channel(64);
         let inner = Arc::new(Inner { id, name, trust, pending: Mutex::new(HashMap::new()), events: tx, outbox: Mutex::new(HashMap::new()) });
         let ep = endpoint.clone();
@@ -174,6 +179,13 @@ impl Drop for ReceiverServer {
     fn drop(&mut self) {
         self.endpoint.close(quinn::VarInt::from_u32(CLOSE_SHUTDOWN), b"shutdown");
     }
+}
+
+fn dual_stack(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    s.set_only_v6(false)?;
+    s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+    Ok(s.into())
 }
 
 fn log_err(what: &str, e: &dyn std::fmt::Display) {
