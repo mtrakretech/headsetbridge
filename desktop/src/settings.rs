@@ -35,6 +35,9 @@ pub struct Settings {
     pub ring_on_calls: bool,
     /// While sending PC sound to a phone, silence the PC's own output.
     pub mute_pc_while_sending: bool,
+    /// When a phone connects, resume sending PC sound if the phone asks for it automatically.
+    /// Off by default: PC sound starts only when the user turns it on after connecting.
+    pub share_pc_on_connect: bool,
     /// Colors, transparency and shape of the app.
     pub look: crate::theme::Look,
     /// Loudness of the chime and call ring in the headset, 0.0..=1.0.
@@ -62,6 +65,7 @@ impl Default for Settings {
             notify_sound: true,
             ring_on_calls: true,
             mute_pc_while_sending: true,
+            share_pc_on_connect: false,
             look: crate::theme::Look::default(),
             alert_volume: 0.7,
             default_volume: 1.0,
@@ -129,6 +133,7 @@ mod tests {
         assert!(!s.close_to_tray, "the X quits unless the user opts in");
         assert!(s.muted_phones.is_empty());
         assert!(s.notify_desktop && s.notify_sound && s.ring_on_calls && s.mute_pc_while_sending);
+        assert!(!s.share_pc_on_connect, "PC sound must not start by itself on connect");
         assert_eq!(s.look.preset, "Midnight");
         assert_eq!(s.alert_volume, 0.7);
         assert_eq!(s.default_volume, 1.0);

@@ -214,6 +214,8 @@ async fn run(
     let mut online: HashMap<Fingerprint, u64> = HashMap::new();
     let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
     let mut share = PcShare::default();
+    // When each phone connected, to tell its automatic "resume PC sound" request from a real tap.
+    let mut connected_at: HashMap<Fingerprint, std::time::Instant> = HashMap::new();
     // Settings change many times a second while a slider is dragged: write them at most
     // twice a second, not on every change.
     let mut dirty = false;
@@ -250,6 +252,7 @@ async fn run(
                     }
                     ReceiverEvent::PhoneConnected { fp, conn, name, config, audio } => {
                         eprintln!("{name} streaming ({} ms frames)", config.frame_ms);
+                        connected_at.insert(fp, std::time::Instant::now());
                         if let Some(old) = pipelines.remove(&fp) {
                             old.stop.store(true, Ordering::Relaxed);
                         }
@@ -403,6 +406,13 @@ async fn run(
                         tokio::task::spawn_blocking(move || crate::pc_capture::set_pc_volume(level));
                     }
                     ReceiverEvent::RequestPcAudio { fp, on } => {
+                        let just_connected = connected_at.get(&fp).is_some_and(|t| t.elapsed() < AUTO_RESUME_WINDOW);
+                        if on && just_connected && !settings.share_pc_on_connect {
+                            // The phone re-sent its saved choice on connect; keep PC sound off until asked.
+                            eprintln!("ignoring automatic PC sound request on connect");
+                            server.send_to(fp, ControlMsg::PcStreamStop);
+                            continue;
+                        }
                         share.set(fp, on, &server, &dg_tx, &settings, &dir);
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.receiving_pc = share.targets.contains(&fp);
@@ -575,7 +585,11 @@ fn now_playing_msg(np: &NowPlaying) -> ControlMsg {
     ControlMsg::NowPlaying { app: np.app.clone(), title: np.title.clone(), artist: np.artist.clone(), playing: np.playing }
 }
 
+/// Requests to start PC sound this soon after a phone connects count as automatic.
+const AUTO_RESUME_WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
+
 #[derive(Debug, PartialEq, Eq)]
+
 enum ShareStep {
     StartCapture,
     SendStart,
