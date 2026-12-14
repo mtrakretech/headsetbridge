@@ -91,9 +91,26 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 /// The latest release, if it is newer than this build.
 pub fn check() -> Result<Option<Release>, String> {
-    let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 1024 * 1024)?;
-    let r = parse_release(&String::from_utf8_lossy(&body)).ok_or("release has no build for this PC")?;
-    Ok(is_newer(&r.version, CURRENT).then_some(r))
+    let body = get(&format!("https://api.github.com/repos/{REPO}/releases?per_page=15"), 4 * 1024 * 1024)?;
+    Ok(pick_release(&String::from_utf8_lossy(&body)).filter(|r| is_newer(&r.version, CURRENT)))
+}
+
+/// The newest published release in a GitHub release list that has a build for this PC.
+/// A release may ship without one, so "latest" alone is not enough.
+pub fn pick_release(list_json: &str) -> Option<Release> {
+    let v: serde_json::Value = serde_json::from_str(list_json).ok()?;
+    let mut best: Option<Release> = None;
+    for o in v.as_array()? {
+        if o["draft"].as_bool() == Some(true) || o["prerelease"].as_bool() == Some(true) {
+            continue;
+        }
+        if let Some(r) = parse_release(&o.to_string()) {
+            if best.as_ref().map_or(true, |b| is_newer(&r.version, &b.version)) {
+                best = Some(r);
+            }
+        }
+    }
+    best
 }
 
 /// How often a running app looks for a new release.
@@ -214,5 +231,30 @@ mod tests {
         assert!(trusted_url("https://objects.githubusercontent.com/abc"));
         assert!(!trusted_url("http://github.com/o/r/x"));
         assert!(!trusted_url("https://github.com.evil.io/x"));
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn rel(tag: &str, with_build: bool) -> String {
+        let a = if with_build {
+            format!(r#"{{"name":"{ASSET}","browser_download_url":"https://github.com/x/{ASSET}"}},"#)
+        } else {
+            String::new()
+        };
+        format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"body":"","assets":[{a}{{"name":"SHA256SUMS","browser_download_url":"https://github.com/x/SHA256SUMS"}}]}}"#)
+    }
+
+    #[test]
+    fn skips_releases_without_a_build() {
+        let list = format!("[{},{}]", rel("v0.4.1", false), rel("v0.4.0", true));
+        assert_eq!(pick_release(&list).unwrap().version, "0.4.0");
+    }
+
+    #[test]
+    fn none_when_no_build_anywhere() {
+        assert!(pick_release(&format!("[{}]", rel("v0.4.1", false))).is_none());
     }
 }

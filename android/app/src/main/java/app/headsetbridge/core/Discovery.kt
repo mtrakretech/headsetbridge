@@ -30,10 +30,25 @@ class Discovery(context: Context) {
     private var lock: WifiManager.MulticastLock? = null
     private val queue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    /** When each PC (by fingerprint) last answered, so PCs that left or changed address expire. */
+    private val lastSeen = HashMap<String, Long>()
+    private val cycle = object : Runnable {
+        override fun run() {
+            if (users == 0) return
+            // Android caches resolved services and does not tell us when an address changes,
+            // so browse again from scratch now and then and drop PCs that stopped answering.
+            rebrowse()
+            prune()
+            main.postDelayed(this, CYCLE_MS)
+        }
+    }
 
     fun acquire() = main.post {
         users++
-        if (users == 1) start()
+        if (users == 1) {
+            start()
+            main.postDelayed(cycle, CYCLE_MS)
+        }
     }
 
     fun release() = main.post {
@@ -49,8 +64,22 @@ class Discovery(context: Context) {
         }
     }
 
-    private fun start() {
-        lock = wifi.createMulticastLock("headsetbridge:mdns").apply { setReferenceCounted(false); acquire() }
+    /** Restart browsing without clearing the list, so fresh answers replace old addresses. */
+    private fun rebrowse() {
+        listener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
+        listener = null
+        queue.clear()
+        start(keepLock = true)
+    }
+
+    private fun prune() {
+        val cutoff = android.os.SystemClock.elapsedRealtime() - EXPIRE_MS
+        val keep = _found.value.filter { (lastSeen[it.fp] ?: 0L) >= cutoff }
+        if (keep.size != _found.value.size) _found.value = keep
+    }
+
+    private fun start(keepLock: Boolean = false) {
+        if (!keepLock || lock == null) lock = wifi.createMulticastLock("headsetbridge:mdns").apply { setReferenceCounted(false); acquire() }
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -72,6 +101,8 @@ class Discovery(context: Context) {
         lock?.takeIf { it.isHeld }?.release()
         lock = null
         queue.clear()
+        main.removeCallbacks(cycle)
+        lastSeen.clear()
         _found.value = emptyList()
     }
 
@@ -88,7 +119,15 @@ class Discovery(context: Context) {
 
             override fun onServiceResolved(s: NsdServiceInfo) = main.post {
                 resolving = false
-                toFound(s)?.let { pc -> _found.value = _found.value.filterNot { it.fp == pc.fp } + pc }
+                toFound(s)?.let { pc ->
+                    lastSeen[pc.fp] = android.os.SystemClock.elapsedRealtime()
+                    // One row per PC: a fresh answer replaces its old address (and any older
+                    // row under the same service name, e.g. after the PC got a new identity).
+                    val old = _found.value
+                    val idx = old.indexOfFirst { it.fp == pc.fp }
+                    val rest = old.filterNot { it.fp == pc.fp || it.serviceName == pc.serviceName }
+                    _found.value = if (idx >= 0 && idx <= rest.size) rest.toMutableList().apply { add(idx, pc) } else rest + pc
+                }
                 resolveNext()
             }.let {}
         })
@@ -107,5 +146,7 @@ class Discovery(context: Context) {
     private companion object {
         const val SERVICE_TYPE = "_headsetbridge._udp."
         const val TAG = "HbDiscovery"
+        const val CYCLE_MS = 20_000L
+        const val EXPIRE_MS = 65_000L
     }
 }
