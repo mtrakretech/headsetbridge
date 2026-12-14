@@ -280,6 +280,12 @@ extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
         }
     }
 
+    nonisolated func netServiceBrowser(_ b: NetServiceBrowser, didRemove s: NetService, moreComing: Bool) {
+        // The PC stopped announcing (closed or left the network): drop its stale address.
+        let name = s.name
+        Task { @MainActor in found.removeAll { $0.serviceName == name } }
+    }
+
     nonisolated func netServiceDidResolveAddress(_ s: NetService) {
         // Prefer the PC's IPv4 address: it always works, and the broadcast extension then
         // needs no name lookup. Fall back to the .local name.
@@ -289,7 +295,8 @@ extension Model: NetServiceBrowserDelegate, NetServiceDelegate {
             let txt = s.txtRecordData().map { NetService.dictionary(fromTXTRecord: $0) } ?? [:]
             let str = { (k: String) in txt[k].flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 } }
             let pc = FoundPc(key: str("fp") ?? s.name, name: str("name") ?? s.name, serviceName: s.name, host: host, port: UInt16(s.port))
-            found.removeAll { $0.key == pc.key }
+            // One row per PC: a fresh answer replaces its old address.
+            found.removeAll { $0.key == pc.key || $0.serviceName == pc.serviceName }
             found.append(pc)
             // Older versions saved only the service name: remember this PC's stable key.
             if Shared.pcKey == nil, let saved = Shared.pcName, saved == pc.serviceName || saved == pc.name {

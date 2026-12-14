@@ -101,6 +101,20 @@ object Updater {
         Release(o.getString("tag_name").removePrefix("v"), o.optString("body"), apk!!.first, apk.second, sums!!)
     }.getOrNull()
 
+    /**
+     * Picks the newest published release that actually carries a phone app. A release can
+     * ship without an APK (e.g. desktop-only), so we look through the recent list instead of
+     * trusting "latest" alone. Null when no release has an APK.
+     */
+    fun pickRelease(listJson: String): Release? = runCatching {
+        val arr = org.json.JSONArray(listJson)
+        (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
+            .mapNotNull { parseRelease(it.toString()) }
+            .filter { parse(it.version) != null }
+            .maxWithOrNull { a, b -> if (isNewer(a.version, b.version)) 1 else if (isNewer(b.version, a.version)) -1 else 0 }
+    }.getOrNull()
+
     fun sumFor(sums: String, name: String): String? = sums.lineSequence().mapNotNull { line ->
         val p = line.trim().split(Regex("\\s+"))
         if (p.size >= 2 && p[1].removePrefix("*") == name) p[0].lowercase() else null
@@ -137,9 +151,9 @@ object Updater {
     suspend fun check() = withContext(Dispatchers.IO) {
         _state.value = State.Checking
         _state.value = runCatching {
-            val r = parseRelease(String(get("https://api.github.com/repos/$REPO/releases/latest", 1L shl 20)))
-                ?: error("the latest release has no phone app")
-            if (isNewer(r.version, current)) State.Available(r) else State.UpToDate
+            val r = pickRelease(String(get("https://api.github.com/repos/$REPO/releases?per_page=15", 4L shl 20)))
+            // No release with a phone app newer than this one means there is nothing to install.
+            if (r != null && isNewer(r.version, current)) State.Available(r) else State.UpToDate
         }.getOrElse { State.Failed("Couldn't check: ${it.message}") }
     }
 

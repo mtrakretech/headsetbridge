@@ -607,7 +607,10 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
                 Column(Modifier.weight(1f)) {
                     val shown = labels.nameFor(pc.fp, pc.name)
                     Text(shown, style = MaterialTheme.typography.titleMedium, color = if (isHidden) Hb.Muted else Hb.Text)
-                    val sub = if (shown != pc.name) "${pc.name} · ${pc.host}" else "${pc.host}:${pc.port}"
+                    // While connected, show the address the link really uses, not an older announcement.
+                    val host = if (current && saved != null) saved.host else pc.host
+                    val port = if (current && saved != null) saved.port else pc.port
+                    val sub = if (shown != pc.name) "${pc.name} · $host" else "$host:$port"
                     Text(sub, style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace)
                 }
                 when {
