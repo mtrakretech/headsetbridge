@@ -25,6 +25,7 @@ mod text;
 #[cfg_attr(windows, path = "win/tray.rs")]
 mod tray;
 mod update;
+mod wave;
 mod window;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,12 +129,16 @@ fn main() {
     // Kept to save the latest settings on exit (the hub writes them at most twice a second).
     let hub_state = hub.state.clone();
     let icon = eframe::egui::IconData { rgba: theme::icon_rgba(128), width: 128, height: 128 };
+    // The system's own title bar (move, minimize, maximize, close behave like every other
+    // app), a roomy first size that is centred on the screen. `app::fit_to_screen` shrinks
+    // it on small screens and centres it where the platform doesn't do so by itself.
     let options = eframe::NativeOptions {
+        centered: true,
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([920.0, 640.0])
-            .with_min_inner_size([760.0, 520.0])
+            .with_inner_size([app::DEFAULT_SIZE.0, app::DEFAULT_SIZE.1])
+            .with_min_inner_size([app::MIN_SIZE.0, app::MIN_SIZE.1])
             .with_title("HeadsetBridge")
-            .with_decorations(false)
+            .with_decorations(true)
             .with_transparent(true)
             .with_app_id("app.headsetbridge")
             .with_icon(icon),

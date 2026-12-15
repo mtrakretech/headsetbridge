@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.hb_core_ffi.LatencyMode
 
+/** Look of the live sound animation on the Stream tab. */
+enum class WaveStyle(val label: String) { Bars("Bars"), Equalizer("Equalizer"), Ribbon("Ribbon"), Dots("Dots"), Orb("Orb") }
+
 /** Phone-side preferences, observable by the UI and services. */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -39,6 +42,14 @@ class AppSettings(context: Context) {
     private val _look = MutableStateFlow(Look.fromJson(prefs.getString(LOOK, null)))
     /** Colors, roundness and gradients (see [Look]). */
     val look: StateFlow<Look> = _look
+
+    private val _autoStream = MutableStateFlow(prefs.getBoolean(AUTO_STREAM, false))
+    /** Start streaming as soon as the app opens and the PC is connected. */
+    val autoStream: StateFlow<Boolean> = _autoStream
+    fun setAutoStream(v: Boolean) { _autoStream.value = v; prefs.edit().putBoolean(AUTO_STREAM, v).apply() }
+    private val _wave = MutableStateFlow(runCatching { WaveStyle.valueOf(prefs.getString(WAVE, null) ?: "") }.getOrDefault(WaveStyle.Bars))
+    val waveStyle: StateFlow<WaveStyle> = _wave
+    fun setWaveStyle(v: WaveStyle) { _wave.value = v; prefs.edit().putString(WAVE, v.name).apply() }
 
     fun setPrivacyMode(v: Boolean) { _privacy.value = v; prefs.edit().putBoolean(PRIVACY, v).apply() }
     private val _pausePc = MutableStateFlow(prefs.getBoolean(PAUSE_PC, true))
@@ -78,5 +89,7 @@ class AppSettings(context: Context) {
         const val SILENCE_ALL = "silence_all"
         const val PC_AUDIO = "pc_audio"
         const val LOOK = "look"
+        const val AUTO_STREAM = "auto_stream"
+        const val WAVE = "wave_style"
     }
 }

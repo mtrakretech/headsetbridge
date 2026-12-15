@@ -45,6 +45,17 @@ final class Model: NSObject, ObservableObject {
     @Published var mode: Int = Shared.mode { didSet { Shared.mode = mode } }
     @Published var headsetOnly: Bool = Shared.headsetOnly { didSet { Shared.headsetOnly = headsetOnly } }
     @Published var pausePc: Bool = Shared.pausePc { didSet { Shared.pausePc = pausePc; sender?.setPausePcMedia(on: pausePc) } }
+    /// Open Apple's broadcast sheet by itself once the PC is connected after the app opens.
+    @Published var autoStart: Bool = UserDefaults.standard.object(forKey: "autoStartBroadcast") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(autoStart, forKey: "autoStartBroadcast") }
+    }
+    /// 0 Bars, 1 Equalizer, 2 Ribbon, 3 Dots, 4 Orb.
+    @Published var wave: Int = UserDefaults.standard.integer(forKey: "waveStyle") {
+        didSet { UserDefaults.standard.set(wave, forKey: "waveStyle") }
+    }
+    /// Counts up each time the app wants the broadcast button pressed for the user.
+    @Published var startTick = 0
+    private var autoStartDone = false
     @Published var autoReconnect: Bool = UserDefaults.standard.object(forKey: "autoReconnect") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
     }
@@ -220,6 +231,11 @@ final class Model: NSObject, ObservableObject {
             sender?.setRemoteMute(muted: muted)
             if !pausePc { sender?.setPausePcMedia(on: false) }
             if pcSound { sender?.requestPcAudio(on: true) }
+            // Once per launch: ask for the broadcast sheet (iOS still needs the user's tap on "Start").
+            if autoStart && !live && !autoStartDone {
+                autoStartDone = true
+                startTick += 1
+            }
         }
     }
 

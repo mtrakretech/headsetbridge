@@ -16,6 +16,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// First window size and the smallest the user can shrink it to (points).
+pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 760.0);
+pub const MIN_SIZE: (f32, f32) = (820.0, 560.0);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
@@ -28,7 +32,12 @@ enum Page {
 pub struct App {
     hub: Hub,
     page: Page,
-    lan_ips: Vec<(String, String)>,
+    lan_ips: Vec<Nic>,
+    lan_checked: std::time::Instant,
+    /// The window has been checked against the screen size once.
+    fitted: bool,
+    /// Font choice the loaded fonts were built for.
+    font_applied: String,
     autostart: bool,
     tray_ok: Arc<AtomicBool>,
     window: Arc<crate::window::Window>,
@@ -171,7 +180,10 @@ impl App {
 
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Hub, tray_ok: Arc<AtomicBool>, window: Arc<crate::window::Window>, update: UpdState) -> Self {
         // Kurdish, Arabic and Persian text from phones (notifications, callers, songs).
-        cc.egui_ctx.set_fonts(crate::text::font_definitions());
+        let font = hub.state.lock().unwrap().settings.ui_font.clone();
+        cc.egui_ctx.set_fonts(crate::text::font_definitions(&font));
+        // Zoom is ours (saved, and shared with the slider in Appearance), not egui's own.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         theme::apply(&cc.egui_ctx);
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
         let page = match std::env::args().find_map(|a| a.strip_prefix("--page=").map(str::to_string)).as_deref() {
@@ -201,7 +213,10 @@ impl App {
         let app = Self {
             hub,
             page,
-            lan_ips: lan_ips(),
+            lan_ips: nics(),
+            lan_checked: std::time::Instant::now(),
+            fitted: false,
+            font_applied: font,
             autostart,
             tray_ok,
             window,
@@ -214,18 +229,165 @@ impl App {
         app
     }
 
+
+    /// Per-frame housekeeping: keyboard zoom, saved zoom and font, first-frame window fit,
+    /// and a refreshed address list.
+    fn window_chores(&mut self, ctx: &egui::Context, settings: &mut Settings) {
+        use egui::{Key, Modifiers};
+        // Ctrl + / Ctrl - / Ctrl 0 (Cmd on macOS), with or without Shift for the + sign.
+        let mut scale = settings.ui_scale;
+        ctx.input_mut(|i| {
+            for m in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+                if i.consume_key(m, Key::Equals) || i.consume_key(m, Key::Plus) {
+                    scale += 0.1;
+                }
+                if i.consume_key(m, Key::Minus) {
+                    scale -= 0.1;
+                }
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::Num0) {
+                scale = 1.0;
+            }
+        });
+        scale = ((scale.clamp(0.7, 2.0)) * 100.0).round() / 100.0;
+        if (scale - settings.ui_scale).abs() > f32::EPSILON {
+            settings.ui_scale = scale;
+            self.send(HubCmd::Settings(settings.clone()));
+        }
+        if (ctx.zoom_factor() - settings.ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(settings.ui_scale);
+        }
+        if settings.ui_font != self.font_applied {
+            ctx.set_fonts(crate::text::font_definitions(&settings.ui_font));
+            self.font_applied = settings.ui_font.clone();
+        }
+        // A fresh window is sized for a big screen; on a small one, shrink it to fit.
+        if !self.fitted {
+            if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+                self.fitted = true;
+                let want = egui::vec2(DEFAULT_SIZE.0.min(m.x * 0.92), DEFAULT_SIZE.1.min(m.y * 0.86));
+                let have = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size() * ctx.zoom_factor());
+                if have.is_some_and(|h| h.x > want.x + 1.0 || h.y > want.y + 1.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want / ctx.zoom_factor()));
+                }
+            }
+        }
+        if self.lan_checked.elapsed() > Duration::from_secs(5) {
+            self.lan_checked = std::time::Instant::now();
+            self.lan_ips = nics();
+        }
+    }
+
     fn send(&self, c: HubCmd) {
         let _ = self.hub.cmds.send(c);
     }
 }
 
-fn lan_ips() -> Vec<(String, String)> {
-    if_addrs::get_if_addrs()
+/// What kind of network a PC address belongs to, so people can tell them apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NicKind {
+    Wifi,
+    Usb,
+    Ethernet,
+    Vpn,
+    Mobile,
+    Other,
+}
+
+impl NicKind {
+    fn label(self) -> &'static str {
+        match self {
+            NicKind::Wifi => "Wi-Fi",
+            NicKind::Usb => "USB tethering",
+            NicKind::Ethernet => "Ethernet cable",
+            NicKind::Vpn => "VPN",
+            NicKind::Mobile => "Mobile modem",
+            NicKind::Other => "Network",
+        }
+    }
+    fn hint(self) -> &'static str {
+        match self {
+            NicKind::Wifi => "Use this when your phone is on the same Wi-Fi.",
+            NicKind::Usb => "Use this when the phone is plugged in by USB with tethering on.",
+            NicKind::Ethernet => "This PC's wired connection. Works when the phone is on the same router.",
+            NicKind::Vpn => "Only works when the phone is on the same VPN.",
+            NicKind::Mobile => "A mobile-data modem. Phones usually can't reach this.",
+            NicKind::Other => "Try this if the others don't work.",
+        }
+    }
+    fn color(self) -> Color32 {
+        match self {
+            NicKind::Wifi => accent2(),
+            NicKind::Usb => OK,
+            NicKind::Ethernet => accent(),
+            _ => muted(),
+        }
+    }
+    fn order(self) -> u8 {
+        match self {
+            NicKind::Wifi => 0,
+            NicKind::Usb => 1,
+            NicKind::Ethernet => 2,
+            NicKind::Vpn => 3,
+            NicKind::Mobile => 4,
+            NicKind::Other => 5,
+        }
+    }
+}
+
+/// One address of this PC a phone can connect to.
+#[derive(Clone, Debug)]
+struct Nic {
+    ip: std::net::IpAddr,
+    name: String,
+    kind: NicKind,
+}
+
+/// Wi-Fi, cable, USB… from the adapter's name (Linux `wlp3s0`, `enp5s0`; Windows "Wi-Fi", "Ethernet 2").
+fn classify_nic(name: &str, wireless: bool) -> NicKind {
+    let n = name.to_ascii_lowercase();
+    let starts = |ps: &[&str]| ps.iter().any(|p| n.starts_with(p));
+    let has = |ps: &[&str]| ps.iter().any(|p| n.contains(p));
+    if has(&["tailscale", "nordlynx", "wireguard", "openvpn", "vpn", "proton"]) || starts(&["tun", "tap", "wg", "zt", "ppp", "utun"]) {
+        NicKind::Vpn
+    } else if starts(&["usb", "rndis", "ipheth"]) || has(&["rndis", "remote ndis", "tether"]) {
+        NicKind::Usb
+    } else if wireless || starts(&["wl", "wlan", "wifi", "ath"]) || has(&["wi-fi", "wifi", "wireless", "wlan"]) {
+        NicKind::Wifi
+    } else if starts(&["ww", "rmnet", "cdc-wdm"]) || has(&["mobile", "cellular", "broadband"]) {
+        NicKind::Mobile
+    } else if starts(&["en", "eth", "em"]) || has(&["ethernet", "local area", "lan"]) {
+        NicKind::Ethernet
+    } else {
+        NicKind::Other
+    }
+}
+
+fn is_wireless_nic(name: &str) -> bool {
+    std::path::Path::new("/sys/class/net").join(name).join("wireless").exists()
+}
+
+/// The addresses of this PC that phones may connect to, best first.
+fn nics() -> Vec<Nic> {
+    let mut v: Vec<Nic> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !i.is_link_local() && !is_virtual_nic(&i.name))
-        .map(|i| (i.ip().to_string(), i.name))
-        .collect()
+        .map(|i| {
+            let kind = classify_nic(&i.name, cfg!(target_os = "linux") && is_wireless_nic(&i.name));
+            Nic { ip: i.ip(), name: i.name, kind }
+        })
+        .collect();
+    v.sort_by_key(|n| n.kind.order());
+    v
+}
+
+/// True when two IPv4 addresses are on the same /24 (so both reach the same router).
+fn same_subnet(a: std::net::IpAddr, b: std::net::IpAddr) -> bool {
+    match (a, b) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        _ => false,
+    }
 }
 
 /// Container/VM bridges a phone can never reach: listing them only confuses the connect page.
@@ -252,8 +414,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let settings = self.hub.state.lock().unwrap().settings.clone();
+        let mut settings = self.hub.state.lock().unwrap().settings.clone();
         theme::set_look(&ctx, &settings.look);
+        self.window_chores(&ctx, &mut settings);
         if ctx.input(|i| i.viewport().close_requested())
             && crate::window::close_action(settings.close_to_tray, self.tray_ok.load(Ordering::Relaxed), self.window.quitting.load(Ordering::Relaxed))
                 == crate::window::CloseAction::HideToTray
@@ -320,9 +483,6 @@ impl eframe::App for App {
                 }),
             }
         };
-
-        title_bar(ui, &snap.pc_name);
-        resize_edges(&ctx);
 
         egui::Panel::left("nav")
             .exact_size(220.0)
@@ -613,91 +773,123 @@ impl App {
     }
 
     fn empty_state(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+        // Side by side on a wide window (no scrolling), stacked on a narrow one.
+        if ui.available_width() >= 700.0 {
+            ui.columns(2, |cols| {
+                self.waiting_card(&mut cols[0], snap);
+                self.addresses_card(&mut cols[1], snap);
+            });
+        } else {
+            self.waiting_card(ui, snap);
+            ui.add_space(12.0);
+            self.addresses_card(ui, snap);
+        }
+        #[cfg(windows)]
+        {
+            ui.add_space(12.0);
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Phone can't find this PC?").strong());
+                ui.label(
+                    RichText::new("Windows Firewall may be blocking it. Allow HeadsetBridge on Private networks, and set your Wi-Fi to Private (not Public).")
+                        .small()
+                        .color(muted()),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Firewall: allowed apps").on_hover_text("Tick HeadsetBridge under Private").clicked() {
+                        let _ = std::process::Command::new("control.exe").args(["/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps"]).spawn();
+                    }
+                    if ui.button("Wi-Fi: make Private").on_hover_text("Open the network profile setting").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:network-status").spawn();
+                    }
+                });
+            });
+        }
+    }
+
+    /// The radar and the three steps.
+    fn waiting_card(&self, ui: &mut egui::Ui, snap: &Snapshot) {
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(300.0);
             ui.vertical_centered(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 170.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 130.0), Sense::hover());
                 let t = ui.input(|i| i.time) as f32;
                 let c = rect.center();
                 let p = ui.painter();
                 for k in 0..3 {
                     let phase = ((t * 0.5 + k as f32 / 3.0) % 1.0).max(0.0);
-                    let r = 30.0 + phase * 55.0;
+                    let r = 26.0 + phase * 40.0;
                     let a = ((1.0 - phase) * 120.0) as u8;
                     p.circle_stroke(c, r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), a)));
                 }
-                theme::accent_fill(p, egui::Rect::from_center_size(c, Vec2::splat(60.0)), 30.0);
-                icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(30.0)), Icon::Phone, on_accent());
+                theme::accent_fill(p, egui::Rect::from_center_size(c, Vec2::splat(52.0)), 26.0);
+                icons::paint(p, egui::Rect::from_center_size(c, Vec2::splat(28.0)), Icon::Phone, on_accent());
                 ui.label(RichText::new("Listening for phones").size(17.0).strong());
                 ui.label(
                     RichText::new(if snap.discoverable {
                         "Phones on the same Wi-Fi find this PC automatically."
                     } else {
-                        "Automatic discovery is off: enter an address below on the phone."
+                        "Automatic discovery is off: enter an address on the phone."
                     })
+                    .small()
                     .color(muted()),
                 );
             });
-            ui.add_space(14.0);
-            // Steps, left-aligned so they read as a list on any window width.
+            ui.add_space(12.0);
             for (n, step) in [
                 "Open HeadsetBridge on your phone (same Wi-Fi, hotspot or USB tethering).",
-                "Pick this PC in \"Your PCs\", or enter an address below.",
+                "Pick this PC in \"Your PCs\", or type one of the addresses on the right.",
                 "Approve the code that pops up here. Next time it connects by itself.",
             ]
             .iter()
             .enumerate()
             {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
                     theme::accent_fill(ui.painter(), r, 11.0);
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), on_accent());
                     ui.add(egui::Label::new(*step).wrap());
                 });
-                ui.add_space(2.0);
             }
-            ui.add_space(10.0);
-            ui.label(RichText::new("This PC's addresses").strong());
+        });
+    }
+
+    /// Every address a phone can use, each labelled with the kind of network it is.
+    fn addresses_card(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(300.0);
+            ui.label(RichText::new("Connect by address").size(17.0).strong());
+            ui.label(RichText::new("If your phone does not find this PC by itself, type one of these on the phone. Pick the one that matches how the phone is connected.").small().color(muted()));
+            ui.add_space(8.0);
             if self.lan_ips.is_empty() {
                 ui.label(RichText::new("No network found. Join Wi-Fi or turn on the phone's hotspot.").color(muted()));
             }
-            for (ip, nic) in &self.lan_ips {
-                let text = format!("{ip}:{}", snap.port);
-                theme::card().fill(theme::surface_hi()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            for nic in &self.lan_ips {
+                let text = format!("{}:{}", nic.ip, snap.port);
+                egui::Frame::new().fill(theme::surface_hi()).corner_radius(12).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&text).monospace().size(15.0));
-                        ui.label(RichText::new(nic).small().color(muted()));
+                        chip(ui, nic.kind.label(), nic.kind.color());
+                        ui.label(RichText::new(&nic.name).small().color(muted())).on_hover_text("Network adapter name");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&text).monospace().size(17.0).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Copy").on_hover_text("Copy this address").clicked() {
                                 ui.ctx().copy_text(text.clone());
                             }
                         });
                     });
+                    ui.label(RichText::new(nic.kind.hint()).small().color(muted()));
                 });
-                ui.add_space(4.0);
+                ui.add_space(2.0);
             }
-            #[cfg(windows)]
-            {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "Phone can't find this PC? Windows Firewall may be blocking it. Allow HeadsetBridge \
-                         on Private networks, and set your Wi-Fi to Private (not Public).",
-                    )
-                    .small()
-                    .color(muted()),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Firewall: allowed apps").on_hover_text("Tick HeadsetBridge under Private").clicked() {
-                        let _ = std::process::Command::new("control.exe")
-                            .args(["/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps"])
-                            .spawn();
-                    }
-                    if ui.button("Wi-Fi: make Private").on_hover_text("Open the network profile setting").clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:network-status").spawn();
-                    }
-                });
+            let shared = self.lan_ips.iter().enumerate().any(|(i, a)| self.lan_ips[i + 1..].iter().any(|b| same_subnet(a.ip, b.ip)));
+            if shared {
+                ui.add_space(4.0);
+                ui.label(RichText::new("These are on the same network, so either one works from a phone on this router.").small().color(muted()));
             }
         });
     }
@@ -740,7 +932,7 @@ impl App {
                 let target = if v.muted || v.receiving_pc { 0.0 } else { v.level };
                 let m = self.meters.entry(fp).or_insert(0.0);
                 *m = if target > *m { target } else { *m * 0.86 + target * 0.14 };
-                meter(ui, *m);
+                crate::wave::show(ui, self.hub.state.lock().unwrap().settings.wave_style, *m);
                 ui.add_space(10.0);
             }
             if let Some(np) = &v.now_playing {
@@ -843,15 +1035,58 @@ impl App {
     }
 
     fn appearance_page(&mut self, ui: &mut egui::Ui, mut s: Settings) {
-        let before = s.look.clone();
+        let before = format!("{s:?}");
         ui.label(RichText::new("Appearance").font(crate::text::semibold(26.0)));
         ui.label(RichText::new("Pick a theme, then make it yours. Changes apply instantly.").color(muted()));
         ui.add_space(14.0);
-        theme::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            look_editor(ui, &mut s.look);
+
+        section(ui, "Text and size", |ui| {
+            ui.label(RichText::new("Font").strong());
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for name in crate::text::font_choices() {
+                    let sel = s.ui_font == name;
+                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                    if ui.add(b).clicked() {
+                        s.ui_font = name.to_string();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let mut pct = s.ui_scale * 100.0;
+            let label = format!("{pct:.0}%");
+            if percentless_slider(ui, &mut pct, 70.0..=200.0, "Interface size", &label) {
+                s.ui_scale = (pct / 5.0).round() * 5.0 / 100.0;
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Shortcuts: Ctrl + bigger · Ctrl − smaller · Ctrl 0 reset").small().color(muted()));
+                if (s.ui_scale - 1.0).abs() > 0.001 && ui.small_button("Reset size").clicked() {
+                    s.ui_scale = 1.0;
+                }
+            });
         });
-        if s.look != before {
+
+        section(ui, "Live sound animation", |ui| {
+            ui.label(RichText::new("Shown on a phone's card while it plays.").small().color(muted()));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (style, name) in crate::wave::ALL {
+                    let sel = s.wave_style == style;
+                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                    if ui.add(b).clicked() {
+                        s.wave_style = style;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            // A made-up level that rises and falls, so every style can be judged.
+            let t = ui.input(|i| i.time) as f32;
+            crate::wave::show(ui, s.wave_style, 0.55 + 0.4 * (t * 1.7).sin());
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        });
+
+        section(ui, "Colors and shape", |ui| look_editor(ui, &mut s.look));
+        if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
         }
     }
@@ -1095,26 +1330,6 @@ fn avatar(ui: &mut egui::Ui, name: &str, size: f32, active: bool) {
     p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.42), accent());
 }
 
-/// Bar meter: 40 rounded bars, height follows the level with a gentle wave so it feels alive.
-fn meter(ui: &mut egui::Ui, level: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), theme::well());
-    let n = 40;
-    let gap = 3.0;
-    let w = (rect.width() - 16.0 - gap * (n as f32 - 1.0)) / n as f32;
-    let t = ui.input(|i| i.time) as f32;
-    let lvl = level.clamp(0.0, 1.0).powf(0.6);
-    for k in 0..n {
-        let x = rect.left() + 8.0 + k as f32 * (w + gap);
-        let wave = 0.55 + 0.45 * ((k as f32 * 0.55 + t * 6.0).sin() * (k as f32 * 0.21 - t * 3.7).cos()).abs();
-        let h = (4.0 + (rect.height() - 14.0) * lvl * wave).max(4.0);
-        let bar = egui::Rect::from_center_size(egui::pos2(x + w / 2.0, rect.center().y), egui::vec2(w, h));
-        let col = theme::mix(accent(), accent2(), k as f32 / n as f32);
-        p.rect_filled(bar, CornerRadius::same(2), if lvl > 0.01 { col } else { border() });
-    }
-}
-
 /// A row with a title, help text and an animated switch on the right.
 fn toggle_row(ui: &mut egui::Ui, on: &mut bool, title: &str, help: &str) {
     ui.horizontal(|ui| {
@@ -1147,8 +1362,20 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::ago;
+    use super::{ago, classify_nic, NicKind};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn adapters_are_told_apart() {
+        assert_eq!(classify_nic("enp5s0", false), NicKind::Ethernet);
+        assert_eq!(classify_nic("wlxcc79cfa9d7dc", false), NicKind::Wifi);
+        assert_eq!(classify_nic("wlp3s0", false), NicKind::Wifi);
+        assert_eq!(classify_nic("Wi-Fi", false), NicKind::Wifi);
+        assert_eq!(classify_nic("Ethernet 2", false), NicKind::Ethernet);
+        assert_eq!(classify_nic("tailscale0", false), NicKind::Vpn);
+        assert_eq!(classify_nic("usb0", false), NicKind::Usb);
+        assert_eq!(classify_nic("eth1", true), NicKind::Wifi, "sysfs says wireless");
+    }
 
     #[test]
     fn relative_times() {
@@ -1156,87 +1383,6 @@ mod tests {
         assert_eq!(ago(now), "just now");
         assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
         assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
-    }
-}
-
-/// Our own title bar: the window has no system frame, so it looks the same everywhere.
-fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
-    use egui::{Align2, FontId, Sense, Vec2, ViewportCommand as V};
-    egui::Panel::top("title").exact_size(38.0).show_separator_line(false).frame(egui::Frame::new().fill(sidebar())).show(ui, |ui| {
-        let ctx = ui.ctx().clone();
-        let rect = ui.max_rect();
-        let bar = ui.interact(rect, egui::Id::unique("hb_title_drag"), Sense::click_and_drag());
-        if bar.drag_started_by(egui::PointerButton::Primary) {
-            ctx.send_viewport_cmd(V::StartDrag);
-        }
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if bar.double_clicked() {
-            ctx.send_viewport_cmd(V::Maximized(!maximized));
-        }
-        let p = ui.painter();
-        // The sidebar's colour runs up under the left of the bar and the page colour
-        // under the rest, so both columns reach the top of the window with no seam.
-        let split = rect.left() + 220.0;
-        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom())), 0.0, sidebar());
-        p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.max), 0.0, theme::bg());
-        p.text(rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "HeadsetBridge", crate::text::medium(12.5), muted());
-        if !pc_name.is_empty() {
-            p.text(egui::pos2((split + rect.right()) / 2.0, rect.center().y), Align2::CENTER_CENTER, pc_name, FontId::proportional(12.0), muted().gamma_multiply(0.7));
-        }
-        // Buttons, right to left: close, maximize, minimize.
-        let size = Vec2::new(46.0, rect.height());
-        for (i, kind) in [0u8, 1, 2].into_iter().enumerate() {
-            let r = egui::Rect::from_min_size(egui::pos2(rect.right() - size.x * (i as f32 + 1.0), rect.top()), size);
-            let resp = ui.interact(r, egui::Id::unique(("hb_title_btn", kind)), Sense::click());
-            let hover = resp.hovered();
-            if hover {
-                let fill = if kind == 0 { theme::DANGER } else { surface_hi() };
-                ui.painter().rect_filled(r, 0.0, fill);
-            }
-            let col = if hover { text() } else { muted() };
-            let (glyph, sz) = match kind {
-                0 => (Icon::Close, 16.0),
-                1 => (Icon::Maximize, 13.0),
-                _ => (Icon::Minimize, 16.0),
-            };
-            icons::paint(ui.painter(), egui::Rect::from_center_size(r.center(), Vec2::splat(sz)), glyph, col);
-            if resp.clicked() {
-                ctx.send_viewport_cmd(match kind {
-                    0 => V::Close,
-                    1 => V::Maximized(!maximized),
-                    _ => V::Minimized(true),
-                });
-            }
-        }
-    });
-}
-
-/// Without a system frame, the window edges resize it.
-fn resize_edges(ctx: &egui::Context) {
-    use egui::{CursorIcon as C, ResizeDirection as D};
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
-        return;
-    }
-    let screen = ctx.content_rect();
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    let m = 6.0;
-    let (l, r, t, b) = (pos.x < screen.left() + m, pos.x > screen.right() - m, pos.y < screen.top() + m, pos.y > screen.bottom() - m);
-    let dir = match (l, r, t, b) {
-        (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
-        (_, true, true, _) => Some((D::NorthEast, C::ResizeNorthEast)),
-        (true, _, _, true) => Some((D::SouthWest, C::ResizeSouthWest)),
-        (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
-        (true, ..) => Some((D::West, C::ResizeWest)),
-        (_, true, ..) => Some((D::East, C::ResizeEast)),
-        (_, _, true, _) => Some((D::North, C::ResizeNorth)),
-        (.., true) => Some((D::South, C::ResizeSouth)),
-        _ => None,
-    };
-    if let Some((d, c)) = dir {
-        ctx.set_cursor_icon(c);
-        if ctx.input(|i| i.pointer.primary_pressed()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
-        }
     }
 }
 

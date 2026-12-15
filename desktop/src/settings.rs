@@ -48,6 +48,12 @@ pub struct Settings {
     pub check_updates: bool,
     /// Download a new version in the background as soon as it is found (installs only on click).
     pub auto_download_updates: bool,
+    /// Interface zoom, 0.7..=2.0 (Ctrl +, Ctrl -, Ctrl 0).
+    pub ui_scale: f32,
+    /// UI font: "Inter" (bundled), "System" (the desktop's own), "Ubuntu" or "Mono".
+    pub ui_font: String,
+    /// Look of the live sound animation on phone cards.
+    pub wave_style: crate::wave::WaveStyle,
     /// Name phones see for this PC. Empty = the computer's own name (hostname).
     /// Older settings files have no such key and keep the computer's name.
     pub pc_name: String,
@@ -74,6 +80,9 @@ impl Default for Settings {
             default_volume: 1.0,
             check_updates: true,
             auto_download_updates: true,
+            ui_scale: 1.0,
+            ui_font: "Inter".into(),
+            wave_style: crate::wave::WaveStyle::Bars,
             pc_name: String::new(),
         }
     }
@@ -143,6 +152,8 @@ mod tests {
         assert_eq!(s.default_volume, 1.0);
         assert!(s.check_updates);
         assert!(s.auto_download_updates);
+        assert_eq!(s.ui_scale, 1.0);
+        assert_eq!(s.ui_font, "Inter");
     }
 
     #[test]

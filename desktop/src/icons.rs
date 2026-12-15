@@ -22,9 +22,6 @@ pub enum Icon {
     Monitor,
     Call,
     Palette,
-    Close,
-    Minimize,
-    Maximize,
 }
 
 impl Icon {
@@ -49,9 +46,6 @@ impl Icon {
             Icon::Monitor => svg!("monitor"),
             Icon::Call => svg!("phone"),
             Icon::Palette => svg!("palette"),
-            Icon::Close => svg!("x"),
-            Icon::Minimize => svg!("minus"),
-            Icon::Maximize => svg!("square"),
         }
     }
 }
@@ -104,7 +98,7 @@ mod tests {
 
     #[test]
     fn every_icon_rasterises_with_soft_edges() {
-        for icon in [Icon::Home, Icon::Phone, Icon::Gear, Icon::Speaker, Icon::Muted, Icon::Headphones, Icon::Bell, Icon::Play, Icon::Pause, Icon::Next, Icon::Prev, Icon::Monitor, Icon::Call, Icon::Palette, Icon::Close, Icon::Minimize, Icon::Maximize] {
+        for icon in [Icon::Home, Icon::Phone, Icon::Gear, Icon::Speaker, Icon::Muted, Icon::Headphones, Icon::Bell, Icon::Play, Icon::Pause, Icon::Next, Icon::Prev, Icon::Monitor, Icon::Call, Icon::Palette] {
             let img = rasterise(icon, 20).expect("renders");
             let alphas: Vec<u8> = img.pixels().iter().map(|c| c.a()).collect();
             assert!(alphas.iter().any(|&a| a > 180), "{} has no solid pixels, max {:?}", icon.svg().lines().nth(2).unwrap_or(""), alphas.iter().max());

@@ -60,6 +60,14 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleStartExtra(intent)
+        // "Start streaming when the app opens": once the PC link is up, ask Android to capture.
+        // Only on a fresh launch, so rotating the phone doesn't ask again.
+        if (savedInstanceState == null && CoreBridge.settings.autoStream.value && !CoreBridge.streaming.value) {
+            lifecycleScope.launch {
+                val up = withTimeoutOrNull(10_000) { CoreBridge.state.first { it is ConnState.Connected } }
+                if (up != null && !CoreBridge.streaming.value) startStreaming()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -34,6 +34,10 @@ struct HeadsetBridgeApp: App {
 /// headset icon is drawn by SwiftUI underneath, so it sits exactly in the middle and the
 /// whole circle is tappable.
 struct BroadcastButton: UIViewRepresentable {
+    /// When this number goes up, the button is pressed for the user (auto-start).
+    var tick = 0
+    final class Coordinator { var last = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 150, height: 150))
         v.preferredExtension = Shared.broadcastId
@@ -42,7 +46,13 @@ struct BroadcastButton: UIViewRepresentable {
         fit(v)
         return v
     }
-    func updateUIView(_ v: RPSystemBroadcastPickerView, context: Context) { fit(v) }
+    func updateUIView(_ v: RPSystemBroadcastPickerView, context: Context) {
+        fit(v)
+        if tick != context.coordinator.last {
+            context.coordinator.last = tick
+            if tick > 0 { v.subviews.compactMap { $0 as? UIButton }.first?.sendActions(for: .touchUpInside) }
+        }
+    }
 
     private func fit(_ v: RPSystemBroadcastPickerView) {
         for b in v.subviews.compactMap({ $0 as? UIButton }) {
@@ -56,9 +66,15 @@ struct BroadcastButton: UIViewRepresentable {
 
 struct SoundWave: View {
     let level: Float
+    var style = 0
     @State private var bars = Array(repeating: CGFloat(0.05), count: 32)
     private let tick = Timer.publish(every: 0.06, on: .main, in: .common).autoconnect()
     var body: some View {
+        if style == 0 { scrolling } else { animated }
+    }
+
+    /// The classic scrolling history of the level.
+    private var scrolling: some View {
         HStack(alignment: .center, spacing: 3) {
             ForEach(bars.indices, id: \.self) { i in
                 Capsule().fill(Color.accentColor.opacity(0.85)).frame(width: 4, height: 6 + bars[i] * 54)
@@ -72,6 +88,68 @@ struct SoundWave: View {
         }
         .animation(.linear(duration: 0.06), value: bars)
     }
+
+    /// Equalizer, ribbon, dots and orb, drawn from the current level and the clock.
+    private var animated: some View {
+        TimelineView(.animation) { tl in
+            Canvas { ctx, size in
+                let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
+                let lvl = CGFloat(min(1, max(0, level * 1.6))).squareRoot()
+                let live = lvl > 0.02
+                let h = size.height, w = size.width, mid = h / 2
+                let a = Color.accentColor
+                let idle = Color.gray.opacity(0.35)
+                func tint(_ f: CGFloat) -> Color { a.opacity(0.55 + 0.45 * f) }
+                switch style {
+                case 1: // Equalizer
+                    let n = 24, gap: CGFloat = 4
+                    let bw = (w - gap * CGFloat(n - 1)) / CGFloat(n)
+                    for k in 0..<n {
+                        let kf = CGFloat(k)
+                        let tilt = 1 - 0.55 * kf / CGFloat(n)
+                        let wave = 0.4 + 0.6 * (sin(kf * 0.9 + t * 5) * 0.5 + 0.5)
+                        let bh = min(h, max(3, 3 + (h - 3) * lvl * wave * tilt))
+                        let r = CGRect(x: kf * (bw + gap), y: h - bh, width: bw, height: bh)
+                        ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(live ? tint(kf / CGFloat(n)) : idle))
+                        if live { ctx.fill(Path(roundedRect: CGRect(x: r.minX, y: max(0, r.minY - 5), width: bw, height: 2), cornerRadius: 1), with: .color(a.opacity(0.8))) }
+                    }
+                case 2: // Ribbon
+                    let amp = mid * max(lvl, 0.04)
+                    for (i, p) in [(0.35, 1.3, 0.0), (0.6, 1.0, 1.7), (1.0, 0.8, 3.1)].enumerated() {
+                        var path = Path()
+                        let steps = max(8, Int(w / 3))
+                        for s in 0...steps {
+                            let u = CGFloat(s) / CGFloat(steps)
+                            let env = sin(u * .pi)
+                            let y = (sin(u * 9 + t * 3 * p.1 + p.2) * 0.6 + sin(u * 4 - t * 2 * p.1) * 0.4) * amp * env
+                            if s == 0 { path.move(to: CGPoint(x: 0, y: mid + y)) } else { path.addLine(to: CGPoint(x: u * w, y: mid + y)) }
+                        }
+                        ctx.stroke(path, with: .color(live ? a.opacity(p.0) : idle), style: StrokeStyle(lineWidth: i == 2 ? 3 : 2, lineCap: .round))
+                    }
+                case 3: // Dots
+                    let n = 24
+                    let step = w / CGFloat(n)
+                    for k in 0..<n {
+                        let kf = CGFloat(k)
+                        let wave = 0.5 + 0.5 * sin(kf * 0.45 - t * 4.5)
+                        let r = max(2, 2 + (mid - 2) * lvl * wave)
+                        let c = CGPoint(x: step * (kf + 0.5), y: mid)
+                        ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(live ? tint(kf / CGFloat(n)) : idle))
+                    }
+                default: // Orb
+                    let c = CGPoint(x: w / 2, y: mid)
+                    for k in 0..<3 {
+                        let phase = (t * (0.4 + lvl * 0.9) + CGFloat(k) / 3).truncatingRemainder(dividingBy: 1)
+                        let r = mid * (0.35 + 0.65 * phase) * (0.6 + 0.4 * lvl)
+                        ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(a.opacity((1 - phase) * 0.8 * max(lvl, 0.15))), lineWidth: 2)
+                    }
+                    let core = mid * (0.28 + 0.2 * lvl * (0.7 + 0.3 * abs(sin(t * 9))))
+                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - core, y: c.y - core, width: core * 2, height: core * 2)), with: .color(a))
+                }
+            }
+        }
+        .frame(height: 60)
+    }
 }
 
 struct StreamTab: View {
@@ -79,7 +157,7 @@ struct StreamTab: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-            if m.live { SoundWave(level: m.level) }
+            if m.live { SoundWave(level: m.level, style: m.wave) }
             ZStack {
                 Circle().fill(m.live ? Color.green : Color.accentColor).frame(width: 150, height: 150)
                     .shadow(color: (m.live ? Color.green : Color.accentColor).opacity(0.4), radius: 14)
@@ -87,7 +165,7 @@ struct StreamTab: View {
                     .font(.system(size: 64, weight: .semibold))
                     .foregroundStyle(.white)
                     .allowsHitTesting(false)
-                BroadcastButton().frame(width: 150, height: 150).clipShape(Circle())
+                BroadcastButton(tick: m.startTick).frame(width: 150, height: 150).clipShape(Circle())
             }
             .frame(width: 150, height: 150)
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
@@ -255,6 +333,17 @@ struct PcsTab: View {
     }
 }
 
+/// A fake, moving level so every animation style can be judged in Settings.
+struct SoundWavePreview: View {
+    var style: Int
+    var body: some View {
+        TimelineView(.animation) { tl in
+            let t = Float(tl.date.timeIntervalSinceReferenceDate)
+            SoundWave(level: 0.45 + 0.4 * sin(t * 1.7), style: style)
+        }
+    }
+}
+
 struct SettingsTab: View {
     @EnvironmentObject var m: Model
     var body: some View {
@@ -288,7 +377,18 @@ struct SettingsTab: View {
                     Text("Low delay for videos and games on good Wi-Fi. Stable if the sound cuts out. Applies the next time you start a broadcast.")
                 }
                 Section {
-                    Toggle("Reconnect automatically", isOn: $m.autoReconnect)
+                    Picker("Style", selection: $m.wave) {
+                        Text("Bars").tag(0)
+                        Text("Equalizer").tag(1)
+                        Text("Ribbon").tag(2)
+                        Text("Dots").tag(3)
+                        Text("Orb").tag(4)
+                    }
+                    SoundWavePreview(style: m.wave)
+                } header: { Text("Sound animation") }
+                Section {
+                    Toggle("Connect automatically", isOn: $m.autoReconnect)
+                    Toggle("Start broadcast when the app opens", isOn: $m.autoStart)
                     if let host = Shared.host { LabeledContent("PC address", value: "\(host):\(Shared.port)") }
                     if m.rtt > 0 { LabeledContent("Delay", value: String(format: "%.0f ms", m.rtt)) }
                 } header: { Text("Connection") }
