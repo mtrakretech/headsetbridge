@@ -16,11 +16,7 @@ pub enum CloseAction {
 
 /// Hiding needs the setting on and a working tray, or the app could not be reached again.
 pub fn close_action(keep_running: bool, tray_ok: bool, quitting: bool) -> CloseAction {
-    if keep_running && tray_ok && !quitting {
-        CloseAction::HideToTray
-    } else {
-        CloseAction::Quit
-    }
+    if keep_running && tray_ok && !quitting { CloseAction::HideToTray } else { CloseAction::Quit }
 }
 
 /// The open window, if any, and requests to open it again.
@@ -54,10 +50,10 @@ impl Window {
 
     /// Redraw if there's a window and it isn't minimized.
     pub fn repaint(&self) {
-        if let Some(c) = &*self.ctx.lock().unwrap() {
-            if !c.input(|i| i.viewport().minimized.unwrap_or(false)) {
-                c.request_repaint();
-            }
+        if let Some(c) = &*self.ctx.lock().unwrap()
+            && !c.input(|i| i.viewport().minimized.unwrap_or(false))
+        {
+            c.request_repaint();
         }
     }
 

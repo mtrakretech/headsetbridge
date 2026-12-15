@@ -145,7 +145,7 @@ fn run_loop(
                 if gain != 1.0 {
                     limiter.process(&mut scratch, gain);
                 }
-                for (out, s) in slice[..n_frames * stride].chunks_exact_mut(2).zip(&scratch) {
+                for (out, s) in slice[..n_frames * stride].as_chunks_mut::<2>().0.iter_mut().zip(&scratch) {
                     out.copy_from_slice(&s.to_le_bytes());
                 }
             }
@@ -167,11 +167,7 @@ fn run_loop(
     info.set_position(position);
     let values: Vec<u8> = spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
-        &spa::pod::Value::Object(spa::pod::Object {
-            type_: spa::sys::SPA_TYPE_OBJECT_Format,
-            id: spa::sys::SPA_PARAM_EnumFormat,
-            properties: info.into(),
-        }),
+        &spa::pod::Value::Object(spa::pod::Object { type_: spa::sys::SPA_TYPE_OBJECT_Format, id: spa::sys::SPA_PARAM_EnumFormat, properties: info.into() }),
     )
     .map_err(|e| format!("{e:?}"))?
     .0

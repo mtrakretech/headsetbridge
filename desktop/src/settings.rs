@@ -162,8 +162,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, br#"{"close_to_tray":true}"#).unwrap();
         assert!(!Settings::load(&path).close_to_tray, "earlier versions saved true for everyone");
-        let mut s = Settings::default();
-        s.close_to_tray = true;
+        let s = Settings { close_to_tray: true, ..Settings::default() };
         s.save(&path).unwrap();
         assert!(Settings::load(&path).close_to_tray, "an explicit opt-in is kept");
     }

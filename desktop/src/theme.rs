@@ -71,11 +71,7 @@ pub fn parse_hex(s: &str) -> Option<[u8; 4]> {
 }
 
 pub fn to_hex(c: [u8; 4]) -> String {
-    if c[3] == 255 {
-        format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
-    } else {
-        format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], c[3])
-    }
+    if c[3] == 255 { format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]) } else { format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], c[3]) }
 }
 
 /// Relative luminance 0..=1 (sRGB, alpha ignored).
@@ -200,7 +196,8 @@ pub fn apply(ctx: &egui::Context) {
         .into();
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         // Thin scroll bars that float over the content and fade away, instead of a fat track.
-        style.spacing.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 4.0, floating_allocated_width: 0.0, ..egui::style::ScrollStyle::floating() };
+        style.spacing.scroll =
+            egui::style::ScrollStyle { bar_width: 8.0, floating_width: 4.0, floating_allocated_width: 0.0, ..egui::style::ScrollStyle::floating() };
         style.spacing.button_padding = egui::vec2(16.0, 8.0);
         style.spacing.slider_width = 220.0;
         style.spacing.slider_rail_height = 6.0;

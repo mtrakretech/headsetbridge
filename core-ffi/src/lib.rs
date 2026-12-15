@@ -375,7 +375,7 @@ impl HbSender {
             Some(s) => s.pull_pc_audio(&mut pcm),
             None => false,
         };
-        for (o, v) in out.chunks_exact_mut(2).zip(pcm.iter()) {
+        for (o, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
             o.copy_from_slice(&v.to_le_bytes());
         }
         real
@@ -386,7 +386,7 @@ impl HbSender {
     pub fn push_pcm_le(&self, bytes: &[u8]) {
         let mut scratch = self.scratch.lock().unwrap();
         scratch.clear();
-        scratch.extend(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        scratch.extend(bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])));
         let peak = scratch.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
         self.level.store(peak.to_bits(), std::sync::atomic::Ordering::Relaxed);
         if let Some(s) = self.sup.lock().unwrap().as_ref() {

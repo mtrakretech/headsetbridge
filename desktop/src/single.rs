@@ -9,11 +9,7 @@ use std::time::{Duration, Instant};
 
 /// `$XDG_RUNTIME_DIR/headsetbridge.sock`, or the config dir without a runtime dir.
 pub fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|d| d.is_dir())
-        .unwrap_or_else(crate::settings::config_dir)
-        .join("headsetbridge.sock")
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(crate::settings::config_dir).join("headsetbridge.sock")
 }
 
 pub enum Claim {

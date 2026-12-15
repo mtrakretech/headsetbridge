@@ -6,10 +6,10 @@ use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
 use crate::proto::{AudioPacket, ControlMsg, DeviceKind, PROTOCOL_VERSION, ProtoError, read_frame, write_frame};
 use crate::transport::{client_config, peer_fingerprint};
 use bytes::Bytes;
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::mem::Discriminant;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -43,8 +43,12 @@ pub enum SessionError {
 pub enum ConnState {
     Connecting,
     /// Waiting for the user to approve this phone on the PC; both screens show `code`.
-    AwaitingApproval { code: String },
-    Connected { rtt_ms: f32 },
+    AwaitingApproval {
+        code: String,
+    },
+    Connected {
+        rtt_ms: f32,
+    },
     Disconnected,
     /// The PC refused pairing; the supervisor stops retrying.
     Rejected,
@@ -72,9 +76,7 @@ fn client_endpoint(addr: SocketAddr) -> std::io::Result<quinn::Endpoint> {
 
 fn map_closed(e: SessionError, conn: &quinn::Connection) -> SessionError {
     match conn.close_reason() {
-        Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == quinn::VarInt::from_u32(CLOSE_REJECTED) => {
-            SessionError::Rejected
-        }
+        Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == quinn::VarInt::from_u32(CLOSE_REJECTED) => SessionError::Rejected,
         _ => e,
     }
 }
@@ -192,7 +194,12 @@ impl SenderSession {
     }
 
     /// `open` + `accepted` in one call.
-    pub async fn connect(addr: SocketAddr, id: &DeviceIdentity, server_fp: Option<Fingerprint>, device_name: &str) -> Result<(SenderSession, Fingerprint), SessionError> {
+    pub async fn connect(
+        addr: SocketAddr,
+        id: &DeviceIdentity,
+        server_fp: Option<Fingerprint>,
+        device_name: &str,
+    ) -> Result<(SenderSession, Fingerprint), SessionError> {
         let s = Self::open(addr, id, server_fp, device_name).await?.accepted().await?;
         let fp = s.server_fp;
         Ok((s, fp))
@@ -363,10 +370,10 @@ impl SenderSupervisor {
 
     /// Forwards to the live session; discarded while disconnected or not streaming.
     pub fn push_pcm(&self, pcm: &[i16]) {
-        if let Some(s) = self.shared.session.lock().unwrap().as_mut() {
-            if s.is_streaming() {
-                let _ = s.push_pcm(pcm);
-            }
+        if let Some(s) = self.shared.session.lock().unwrap().as_mut()
+            && s.is_streaming()
+        {
+            let _ = s.push_pcm(pcm);
         }
     }
 

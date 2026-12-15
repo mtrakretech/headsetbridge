@@ -41,7 +41,8 @@ pub fn font_definitions(choice: &str) -> egui::FontDefinitions {
         f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
     // The fallbacks after the main face: emoji and other symbols from egui's defaults.
-    let rest: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default().into_iter().filter(|n| n != "Ubuntu-Light" && n != "Hack").collect();
+    let rest: Vec<String> =
+        f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default().into_iter().filter(|n| n != "Ubuntu-Light" && n != "Hack").collect();
     let (regular, medium, semibold): (String, String, String) = match choice {
         "System" => match system_font() {
             Some(bytes) => {
@@ -153,7 +154,16 @@ fn is_mark(c: char) -> bool {
 /// Brackets swap sides in right-to-left text.
 fn mirror(c: char) -> char {
     match c {
-        '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{', '<' => '>', '>' => '<', '«' => '»', '»' => '«',
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
         _ => c,
     }
 }

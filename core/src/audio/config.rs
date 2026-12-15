@@ -39,7 +39,10 @@ mod tests {
     #[test]
     fn for_mode_values() {
         assert_eq!(AudioConfig::for_mode(LatencyMode::Low), AudioConfig { sample_rate: 48000, channels: 2, frame_ms: 5, bitrate_bps: 160_000, fec: false });
-        assert_eq!(AudioConfig::for_mode(LatencyMode::Balanced), AudioConfig { sample_rate: 48000, channels: 2, frame_ms: 10, bitrate_bps: 160_000, fec: false });
+        assert_eq!(
+            AudioConfig::for_mode(LatencyMode::Balanced),
+            AudioConfig { sample_rate: 48000, channels: 2, frame_ms: 10, bitrate_bps: 160_000, fec: false }
+        );
         assert_eq!(AudioConfig::for_mode(LatencyMode::Stable), AudioConfig { sample_rate: 48000, channels: 2, frame_ms: 10, bitrate_bps: 128_000, fec: true });
         assert_eq!(AudioConfig::for_mode(LatencyMode::Balanced).samples_per_frame(), 480);
         assert_eq!(AudioConfig::for_mode(LatencyMode::Low).samples_per_frame(), 240);

@@ -20,12 +20,7 @@ pub const VOLUME_PRESETS: [f32; 6] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
 
 /// The preset closest to `v`, so the menu always shows one as selected.
 pub fn nearest_preset(v: f32) -> usize {
-    VOLUME_PRESETS
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs()))
-        .map(|(i, _)| i)
-        .unwrap_or(1)
+    VOLUME_PRESETS.iter().enumerate().min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs())).map(|(i, _)| i).unwrap_or(1)
 }
 
 impl Tray {
@@ -55,7 +50,13 @@ impl Tray {
         SubMenu {
             label: name.to_string(),
             submenu: vec![
-                CheckmarkItem { label: "Mute".into(), checked: muted, activate: Box::new(move |t: &mut Self| t.send(HubCmd::SetMute(fp, !muted))), ..Default::default() }.into(),
+                CheckmarkItem {
+                    label: "Mute".into(),
+                    checked: muted,
+                    activate: Box::new(move |t: &mut Self| t.send(HubCmd::SetMute(fp, !muted))),
+                    ..Default::default()
+                }
+                .into(),
                 CheckmarkItem {
                     label: "Send PC sound to this phone".into(),
                     checked: sharing,
@@ -83,7 +84,7 @@ impl ksni::Tray for Tray {
         let size = 32;
         // ksni wants ARGB32 in network byte order.
         let rgba = crate::theme::icon_rgba(size as u32);
-        let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+        let data = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
         vec![ksni::Icon { width: size, height: size, data }]
     }
     fn tool_tip(&self) -> ksni::ToolTip {

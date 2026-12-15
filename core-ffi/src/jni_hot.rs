@@ -10,13 +10,7 @@ const CHANNELS: usize = 2;
 /// Called by the JVM. `handle` must come from `HbSender.native_handle()` of a live HbSender and
 /// `buf` must be a direct ByteBuffer holding at least `frames * 4` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_app_headsetbridge_core_NativeAudio_pushPcm(
-    env: *mut JNIEnv,
-    _class: jclass,
-    handle: jlong,
-    buf: jobject,
-    frames: jint,
-) {
+pub unsafe extern "system" fn Java_app_headsetbridge_core_NativeAudio_pushPcm(env: *mut JNIEnv, _class: jclass, handle: jlong, buf: jobject, frames: jint) {
     if env.is_null() || buf.is_null() || handle == 0 || frames <= 0 {
         return;
     }

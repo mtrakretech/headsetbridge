@@ -5,12 +5,12 @@ use crate::icons::{self, Icon};
 use crate::media::NowPlaying;
 use crate::notes::Note;
 use crate::receiver::{Hub, HubCmd, PhoneView};
-use hb_core::proto::MediaCmd;
 use crate::settings::Settings;
-use crate::theme::{self, accent, accent2, border, muted, on_accent, sidebar, surface_hi, text, DANGER, OK, WARN};
+use crate::theme::{self, DANGER, OK, WARN, accent, accent2, border, muted, on_accent, sidebar, surface_hi, text};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use hb_core::audio::LatencyMode;
 use hb_core::identity::Fingerprint;
+use hb_core::proto::MediaCmd;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,7 +78,13 @@ impl Upd {
 
 /// Checks GitHub (unless `install` names a release already found) and, when `download`
 /// is set, fetches and verifies the new version. Never installs: that needs a click.
-pub fn update_job(st: &std::sync::Mutex<Upd>, repaint: &dyn Fn(), cmds: &tokio::sync::mpsc::UnboundedSender<HubCmd>, install: Option<crate::update::Release>, download: bool) {
+pub fn update_job(
+    st: &std::sync::Mutex<Upd>,
+    repaint: &dyn Fn(),
+    cmds: &tokio::sync::mpsc::UnboundedSender<HubCmd>,
+    install: Option<crate::update::Release>,
+    download: bool,
+) {
     let set = |u: Upd| {
         *st.lock().unwrap() = u;
         repaint();
@@ -153,25 +159,21 @@ impl App {
         if self.later.as_deref() == Some(v.as_str()) {
             return;
         }
-        egui::Window::new("Update ready")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!("HeadsetBridge {v} is downloaded and verified."));
-                ui.label(RichText::new("Install it now? The app restarts in a moment.").small().color(muted()));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Install & restart").color(on_accent())).fill(accent())).clicked() {
-                        if let Err(e) = crate::update::apply_and_restart() {
-                            *self.update.lock().unwrap() = Upd::Failed(e);
-                        }
-                    }
-                    if ui.button("Later").clicked() {
-                        self.later = Some(v.clone());
-                    }
-                });
+        egui::Window::new("Update ready").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("HeadsetBridge {v} is downloaded and verified."));
+            ui.label(RichText::new("Install it now? The app restarts in a moment.").small().color(muted()));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Install & restart").color(on_accent())).fill(accent())).clicked()
+                    && let Err(e) = crate::update::apply_and_restart()
+                {
+                    *self.update.lock().unwrap() = Upd::Failed(e);
+                }
+                if ui.button("Later").clicked() {
+                    self.later = Some(v.clone());
+                }
             });
+        });
     }
 
     fn run_update(&self, install: Option<crate::update::Release>) {
@@ -207,10 +209,20 @@ impl App {
             .into_iter()
             .enumerate()
             {
-                st.notes.push(crate::notes::Note { fp, phone: "Demo phone".into(), id: i.to_string(), app: app.into(), title: title.into(), text: text.into(), call: false, at: std::time::Instant::now() });
+                st.notes.push(crate::notes::Note {
+                    fp,
+                    phone: "Demo phone".into(),
+                    id: i.to_string(),
+                    app: app.into(),
+                    title: title.into(),
+                    text: text.into(),
+                    call: false,
+                    at: std::time::Instant::now(),
+                });
             }
         }
-        let app = Self {
+
+        Self {
             hub,
             page,
             lan_ips: nics(),
@@ -225,10 +237,8 @@ impl App {
             update,
             later: None,
             name_edit: None,
-        };
-        app
+        }
     }
-
 
     /// Per-frame housekeeping: keyboard zoom, saved zoom and font, first-frame window fit,
     /// and a refreshed address list.
@@ -262,14 +272,14 @@ impl App {
             self.font_applied = settings.ui_font.clone();
         }
         // A fresh window is sized for a big screen; on a small one, shrink it to fit.
-        if !self.fitted {
-            if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
-                self.fitted = true;
-                let want = egui::vec2(DEFAULT_SIZE.0.min(m.x * 0.92), DEFAULT_SIZE.1.min(m.y * 0.86));
-                let have = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size() * ctx.zoom_factor());
-                if have.is_some_and(|h| h.x > want.x + 1.0 || h.y > want.y + 1.0) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want / ctx.zoom_factor()));
-                }
+        if !self.fitted
+            && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.fitted = true;
+            let want = egui::vec2(DEFAULT_SIZE.0.min(m.x * 0.92), DEFAULT_SIZE.1.min(m.y * 0.86));
+            let have = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size() * ctx.zoom_factor());
+            if have.is_some_and(|h| h.x > want.x + 1.0 || h.y > want.y + 1.0) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want / ctx.zoom_factor()));
             }
         }
         if self.lan_checked.elapsed() > Duration::from_secs(5) {
@@ -628,7 +638,16 @@ impl App {
     fn home(&mut self, ui: &mut egui::Ui, snap: &Snapshot, settings: &Settings) {
         let online: Vec<_> = snap.phones.iter().filter(|(_, p)| p.online || p.streaming).collect();
         let streaming = online.iter().any(|(_, p)| p.streaming);
-        ui.label(RichText::new(if online.is_empty() { "Waiting for your phone" } else if streaming { "Now playing" } else { "Connected" }).font(crate::text::semibold(26.0)));
+        ui.label(
+            RichText::new(if online.is_empty() {
+                "Waiting for your phone"
+            } else if streaming {
+                "Now playing"
+            } else {
+                "Connected"
+            })
+            .font(crate::text::semibold(26.0)),
+        );
         ui.label(
             RichText::new(if online.is_empty() {
                 "Open HeadsetBridge on your phone. Its sound, notifications and calls come here."
@@ -705,22 +724,27 @@ impl App {
     fn call_banner(&mut self, ui: &mut egui::Ui, phone: &str, caller: &str) {
         let t = ui.input(|i| i.time) as f32;
         let pulse = 0.5 + 0.5 * (t * 4.0).sin();
-        egui::Frame::new().fill(theme::mix(OK.gamma_multiply(0.18), OK.gamma_multiply(0.3), pulse)).corner_radius(16).stroke(Stroke::new(1.0, OK)).inner_margin(Margin::same(14)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                icons::icon(ui, Icon::Call, 30.0, OK);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(if caller.is_empty() { "Incoming call" } else { caller }).size(17.0).strong());
-                    ui.label(RichText::new(format!("Ringing on {phone} · answer on the phone")).small().color(muted()));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Silence ring").clicked() {
-                        self.send(HubCmd::StopRinging);
-                    }
+        egui::Frame::new()
+            .fill(theme::mix(OK.gamma_multiply(0.18), OK.gamma_multiply(0.3), pulse))
+            .corner_radius(16)
+            .stroke(Stroke::new(1.0, OK))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    icons::icon(ui, Icon::Call, 30.0, OK);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(if caller.is_empty() { "Incoming call" } else { caller }).size(17.0).strong());
+                        ui.label(RichText::new(format!("Ringing on {phone} · answer on the phone")).small().color(muted()));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Silence ring").clicked() {
+                            self.send(HubCmd::StopRinging);
+                        }
+                    });
                 });
             });
-        });
         ui.add_space(14.0);
     }
 
@@ -867,7 +891,13 @@ impl App {
             ui.set_width(ui.available_width());
             ui.set_min_height(300.0);
             ui.label(RichText::new("Connect by address").size(17.0).strong());
-            ui.label(RichText::new("If your phone does not find this PC by itself, type one of these on the phone. Pick the one that matches how the phone is connected.").small().color(muted()));
+            ui.label(
+                RichText::new(
+                    "If your phone does not find this PC by itself, type one of these on the phone. Pick the one that matches how the phone is connected.",
+                )
+                .small()
+                .color(muted()),
+            );
             ui.add_space(8.0);
             if self.lan_ips.is_empty() {
                 ui.label(RichText::new("No network found. Join Wi-Fi or turn on the phone's hotspot.").color(muted()));
@@ -921,7 +951,13 @@ impl App {
                             chip(ui, "Connected", OK);
                         }
                         if let Some((pct, charging)) = v.battery {
-                            let col = if charging { OK } else if pct <= 15 { DANGER } else { muted() };
+                            let col = if charging {
+                                OK
+                            } else if pct <= 15 {
+                                DANGER
+                            } else {
+                                muted()
+                            };
                             chip(ui, &format!("{pct}%{}", if charging { " · charging" } else { "" }), col);
                         }
                         if let Some(l) = v.last_latency_ms {
@@ -952,7 +988,12 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let b = ui.add(egui::Button::new("").min_size(egui::vec2(44.0, 36.0)).fill(if v.muted { WARN.gamma_multiply(0.25) } else { surface_hi() }));
-                icons::paint(ui.painter(), egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)), if v.muted { Icon::Muted } else { Icon::Speaker }, if v.muted { WARN } else { text() });
+                icons::paint(
+                    ui.painter(),
+                    egui::Rect::from_center_size(b.rect.center(), Vec2::splat(22.0)),
+                    if v.muted { Icon::Muted } else { Icon::Speaker },
+                    if v.muted { WARN } else { text() },
+                );
                 if b.on_hover_text(if v.muted { "Unmute" } else { "Mute" }).clicked() {
                     self.send(HubCmd::SetMute(fp, !v.muted));
                 }
@@ -1052,7 +1093,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for name in crate::text::font_choices() {
                     let sel = s.ui_font == name;
-                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                    let b =
+                        egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
                     if ui.add(b).clicked() {
                         s.ui_font = name.to_string();
                     }
@@ -1078,7 +1120,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (style, name) in crate::wave::ALL {
                     let sel = s.wave_style == style;
-                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                    let b =
+                        egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
                     if ui.add(b).clicked() {
                         s.wave_style = style;
                     }
@@ -1136,7 +1179,8 @@ impl App {
                 for m in [LatencyMode::Low, LatencyMode::Balanced, LatencyMode::Stable] {
                     let (name, help) = mode_label(m);
                     let sel = s.latency_mode == m;
-                    let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                    let b =
+                        egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
                     if ui.add(b).on_hover_text(help).clicked() {
                         s.latency_mode = m;
                     }
@@ -1149,9 +1193,18 @@ impl App {
                 ui,
                 &mut s.pause_pc_media,
                 "Pause PC media while a phone plays",
-                if snap.media_control { "Music and videos on this PC pause, then resume 3 s after the phone goes quiet." } else { "Unavailable: this PC's media players can't be reached." },
+                if snap.media_control {
+                    "Music and videos on this PC pause, then resume 3 s after the phone goes quiet."
+                } else {
+                    "Unavailable: this PC's media players can't be reached."
+                },
             );
-            toggle_row(ui, &mut s.pause_phone_when_pc_plays, "Pause phone media while the PC plays", "When you start something on this PC, the phone's music or video pauses.");
+            toggle_row(
+                ui,
+                &mut s.pause_phone_when_pc_plays,
+                "Pause phone media while the PC plays",
+                "When you start something on this PC, the phone's music or video pauses.",
+            );
         });
 
         section(ui, "Notifications & calls", |ui| {
@@ -1177,25 +1230,34 @@ impl App {
         });
 
         section(ui, "New phones", |ui| {
-            percent_slider(ui, &mut s.default_volume, 0.0..=hb_core::audio::MAX_VOLUME, "Starting volume", "The volume a phone gets on this PC the first time it plays.");
+            percent_slider(
+                ui,
+                &mut s.default_volume,
+                0.0..=hb_core::audio::MAX_VOLUME,
+                "Starting volume",
+                "The volume a phone gets on this PC the first time it plays.",
+            );
         });
 
         section(ui, "Startup", |ui| {
             let mut auto = self.autostart;
             toggle_row(ui, &mut auto, "Start at login", "Runs quietly in the background, ready for your phone.");
-            if auto != self.autostart {
-                if let (Some(dir), Ok(exe)) = (crate::autostart::autostart_dir(), std::env::current_exe()) {
-                    if crate::autostart::set_enabled(&dir, &exe, auto).is_ok() {
-                        self.autostart = auto;
-                    }
-                }
+            if auto != self.autostart
+                && let (Some(dir), Ok(exe)) = (crate::autostart::autostart_dir(), std::env::current_exe())
+                && crate::autostart::set_enabled(&dir, &exe, auto).is_ok()
+            {
+                self.autostart = auto;
             }
             let tray = self.tray_ok.load(Ordering::Relaxed);
             toggle_row(
                 ui,
                 &mut s.close_to_tray,
                 "Keep running when the window is closed",
-                if tray { "When on, the X hides HeadsetBridge to the tray (gone from the taskbar). Right-click the tray icon for all controls. When off, the X quits." } else { "No tray available here: closing quits the app." },
+                if tray {
+                    "When on, the X hides HeadsetBridge to the tray (gone from the taskbar). Right-click the tray icon for all controls. When off, the X quits."
+                } else {
+                    "No tray available here: closing quits the app."
+                },
             );
         });
 
@@ -1222,10 +1284,10 @@ impl App {
                         }
                     }
                     Upd::Ready(_) => {
-                        if ui.add(egui::Button::new(RichText::new("Restart to update").color(on_accent())).fill(accent())).clicked() {
-                            if let Err(e) = crate::update::apply_and_restart() {
-                                *self.update.lock().unwrap() = Upd::Failed(e);
-                            }
+                        if ui.add(egui::Button::new(RichText::new("Restart to update").color(on_accent())).fill(accent())).clicked()
+                            && let Err(e) = crate::update::apply_and_restart()
+                        {
+                            *self.update.lock().unwrap() = Upd::Failed(e);
                         }
                     }
                     Upd::Checking | Upd::Downloading(_) => {
@@ -1238,13 +1300,18 @@ impl App {
                     }
                 });
             });
-            if let Upd::Available(r) = &upd {
-                if !r.notes.trim().is_empty() {
-                    ui.label(RichText::new(r.notes.trim()).small().color(muted()));
-                }
+            if let Upd::Available(r) = &upd
+                && !r.notes.trim().is_empty()
+            {
+                ui.label(RichText::new(r.notes.trim()).small().color(muted()));
             }
             toggle_row(ui, &mut s.check_updates, "Check for updates", "Asks GitHub for the latest release at start and every 6 hours.");
-            toggle_row(ui, &mut s.auto_download_updates, "Download updates automatically", "Gets and verifies a new version in the background. It installs only when you click \"Restart to update\".");
+            toggle_row(
+                ui,
+                &mut s.auto_download_updates,
+                "Download updates automatically",
+                "Gets and verifies a new version in the background. It installs only when you click \"Restart to update\".",
+            );
         });
 
         section(ui, "Network", |ui| {
@@ -1366,32 +1433,6 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ago, classify_nic, NicKind};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn adapters_are_told_apart() {
-        assert_eq!(classify_nic("enp5s0", false), NicKind::Ethernet);
-        assert_eq!(classify_nic("wlxcc79cfa9d7dc", false), NicKind::Wifi);
-        assert_eq!(classify_nic("wlp3s0", false), NicKind::Wifi);
-        assert_eq!(classify_nic("Wi-Fi", false), NicKind::Wifi);
-        assert_eq!(classify_nic("Ethernet 2", false), NicKind::Ethernet);
-        assert_eq!(classify_nic("tailscale0", false), NicKind::Vpn);
-        assert_eq!(classify_nic("usb0", false), NicKind::Usb);
-        assert_eq!(classify_nic("eth1", true), NicKind::Wifi, "sysfs says wireless");
-    }
-
-    #[test]
-    fn relative_times() {
-        let now = Instant::now();
-        assert_eq!(ago(now), "just now");
-        assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
-        assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
-    }
-}
-
 /// A GNOME-style title bar: centred title, round minimize / maximize / close buttons.
 #[cfg(not(windows))]
 fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
@@ -1507,10 +1548,8 @@ fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new(if modified { format!("{} · customized", look.preset) } else { look.preset.clone() }).small().color(muted()));
-        if modified {
-            if ui.small_button("Reset").on_hover_text("Back to the preset's colors").clicked() {
-                *look = base.clone().unwrap();
-            }
+        if modified && ui.small_button("Reset").on_hover_text("Back to the preset's colors").clicked() {
+            *look = base.clone().unwrap();
         }
     });
 
@@ -1585,14 +1624,14 @@ fn preset_tile(ui: &mut egui::Ui, l: &theme::Look, selected: bool) -> egui::Resp
     p.rect_filled(bar2, CornerRadius::same(3), theme::mix(theme::c32(l.text), theme::c32(l.background), 0.5));
     p.circle_filled(egui::pos2(card.right() - 28.0, card.center().y), 8.0, theme::c32(l.accent));
     p.circle_filled(egui::pos2(card.right() - 13.0, card.center().y), 5.0, theme::c32(l.accent2));
-    p.text(
-        egui::pos2(rect.left() + 12.0, rect.bottom() - 15.0),
-        egui::Align2::LEFT_CENTER,
-        &l.preset,
-        egui::FontId::proportional(12.5),
-        theme::c32(l.text),
-    );
-    let ring = if selected { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, muted()) } else { Stroke::new(1.0, border()) };
+    p.text(egui::pos2(rect.left() + 12.0, rect.bottom() - 15.0), egui::Align2::LEFT_CENTER, &l.preset, egui::FontId::proportional(12.5), theme::c32(l.text));
+    let ring = if selected {
+        Stroke::new(2.0, accent())
+    } else if resp.hovered() {
+        Stroke::new(1.0, muted())
+    } else {
+        Stroke::new(1.0, border())
+    };
     p.rect_stroke(rect.expand(if selected { 2.0 } else { 0.0 }), CornerRadius::same(14), ring, egui::StrokeKind::Outside);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1608,10 +1647,10 @@ fn color_edit(ui: &mut egui::Ui, id: &str, c: &mut [u8; 4]) {
         let shown = theme::to_hex(*c);
         let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| shown.clone());
         let resp = ui.add_sized([104.0, 28.0], egui::TextEdit::singleline(&mut buf).font(egui::TextStyle::Monospace).text_color(text()));
-        if resp.changed() {
-            if let Some(v) = theme::parse_hex(&buf) {
-                *c = v;
-            }
+        if resp.changed()
+            && let Some(v) = theme::parse_hex(&buf)
+        {
+            *c = v;
         }
         if resp.has_focus() {
             ui.data_mut(|d| d.insert_temp(key, buf));
@@ -1632,4 +1671,30 @@ fn percentless_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeIncl
         });
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NicKind, ago, classify_nic};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn adapters_are_told_apart() {
+        assert_eq!(classify_nic("enp5s0", false), NicKind::Ethernet);
+        assert_eq!(classify_nic("wlxcc79cfa9d7dc", false), NicKind::Wifi);
+        assert_eq!(classify_nic("wlp3s0", false), NicKind::Wifi);
+        assert_eq!(classify_nic("Wi-Fi", false), NicKind::Wifi);
+        assert_eq!(classify_nic("Ethernet 2", false), NicKind::Ethernet);
+        assert_eq!(classify_nic("tailscale0", false), NicKind::Vpn);
+        assert_eq!(classify_nic("usb0", false), NicKind::Usb);
+        assert_eq!(classify_nic("eth1", true), NicKind::Wifi, "sysfs says wireless");
+    }
+
+    #[test]
+    fn relative_times() {
+        let now = Instant::now();
+        assert_eq!(ago(now), "just now");
+        assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
+        assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
+    }
 }

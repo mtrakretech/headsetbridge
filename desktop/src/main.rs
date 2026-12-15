@@ -20,16 +20,16 @@ mod receiver;
 mod settings;
 #[cfg_attr(windows, path = "win/single.rs")]
 mod single;
-mod theme;
 mod text;
+mod theme;
 #[cfg_attr(windows, path = "win/tray.rs")]
 mod tray;
 mod update;
 mod wave;
 mod window;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

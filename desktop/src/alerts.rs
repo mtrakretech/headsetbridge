@@ -90,7 +90,12 @@ pub enum Alert {
     /// Loudness of chimes and rings, 0.0..=1.0.
     Loudness(f32),
     /// Desktop notification, replacing an earlier one with the same key.
-    Show { key: String, title: String, body: String, urgent: bool },
+    Show {
+        key: String,
+        title: String,
+        body: String,
+        urgent: bool,
+    },
     Close(String),
 }
 

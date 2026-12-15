@@ -73,48 +73,102 @@ pub enum MediaCmd {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlMsg {
-    Hello { protocol: u16, device_name: String, device_kind: DeviceKind },
+    Hello {
+        protocol: u16,
+        device_name: String,
+        device_kind: DeviceKind,
+    },
     /// PC → phone: the phone is paired and may stream.
-    Welcome { device_name: String },
-    StreamStart { config: AudioConfig },
+    Welcome {
+        device_name: String,
+    },
+    StreamStart {
+        config: AudioConfig,
+    },
     StreamStop,
-    Ping { t_us: u64 },
-    Pong { t_us: u64 },
-    LatencyMarker { capture_ts_us: u64 },
+    Ping {
+        t_us: u64,
+    },
+    Pong {
+        t_us: u64,
+    },
+    LatencyMarker {
+        capture_ts_us: u64,
+    },
     /// Phone → PC: playback volume for this phone's stream (0.0–4.0, above 1.0 is a boost).
-    RemoteVolume { volume: f32 },
+    RemoteVolume {
+        volume: f32,
+    },
     /// Phone → PC: mute this phone's stream on the PC.
-    RemoteMute { muted: bool },
+    RemoteMute {
+        muted: bool,
+    },
     /// PC → phone: the PC's own media started/stopped (for two-way auto-pause).
-    PcAudio { playing: bool },
+    PcAudio {
+        playing: bool,
+    },
     /// Phone → PC: a notification was posted or updated. `call` marks an incoming call.
-    Notify { id: String, app: String, title: String, text: String, call: bool },
+    Notify {
+        id: String,
+        app: String,
+        title: String,
+        text: String,
+        call: bool,
+    },
     /// Phone → PC: the notification `id` went away (read, dismissed, call answered).
-    NotifyRemoved { id: String },
+    NotifyRemoved {
+        id: String,
+    },
     /// Either way: what the sender's media player shows.
-    NowPlaying { app: String, title: String, artist: String, playing: bool },
+    NowPlaying {
+        app: String,
+        title: String,
+        artist: String,
+        playing: bool,
+    },
     /// Either way: press a media button on the other side's player.
-    MediaCommand { cmd: MediaCmd },
+    MediaCommand {
+        cmd: MediaCmd,
+    },
     /// Phone → PC: battery state.
-    Battery { percent: u8, charging: bool },
+    Battery {
+        percent: u8,
+        charging: bool,
+    },
     /// Phone → PC: start (`true`) or stop sending the PC's sound to this phone.
-    RequestPcAudio { on: bool },
+    RequestPcAudio {
+        on: bool,
+    },
     /// PC → phone: PC audio datagrams follow, in this format.
-    PcStreamStart { config: AudioConfig },
+    PcStreamStart {
+        config: AudioConfig,
+    },
     /// PC → phone: PC audio stopped.
     PcStreamStop,
     /// Either way: where the active player is in its track.
-    Progress { position_ms: u64, length_ms: u64 },
+    Progress {
+        position_ms: u64,
+        length_ms: u64,
+    },
     /// Either way: jump the other side's player to this point.
-    SeekTo { position_ms: u64 },
+    SeekTo {
+        position_ms: u64,
+    },
     /// PC → phone: the PC's output volume (0.0..=1.0) and mute.
-    PcVolume { level: f32, muted: bool },
+    PcVolume {
+        level: f32,
+        muted: bool,
+    },
     /// Phone → PC: set the PC's output volume (0.0..=1.0).
-    SetPcVolume { level: f32 },
+    SetPcVolume {
+        level: f32,
+    },
     /// Phone → PC: pause (`true`) or leave alone the PC's own media while this phone plays.
     /// Phones send it only when turned off, so older PCs (which don't know it) never see it
     /// unless the user changes the default.
-    PausePcMedia { on: bool },
+    PausePcMedia {
+        on: bool,
+    },
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.

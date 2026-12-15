@@ -129,7 +129,7 @@ fn capture_loop(
             let (off, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
             if let Some(bytes) = data.data() {
                 let end = (off + size).min(bytes.len());
-                let samples = bytes[off.min(end)..end].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]));
+                let samples = bytes[off.min(end)..end].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]));
                 let n = (size / 2).min(producer.slots());
                 if let Ok(chunk) = producer.write_chunk_uninit(n) {
                     chunk.fill_from_iter(samples);

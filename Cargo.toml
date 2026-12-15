@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "core-ffi", "desktop", "spike/spike-rx"]
+members = ["core", "core-ffi", "desktop"]
 
 [workspace.package]
 edition = "2024"

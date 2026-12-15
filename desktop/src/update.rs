@@ -44,9 +44,7 @@ pub fn parse_release(json: &str) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let tag = v["tag_name"].as_str()?;
     let assets = v["assets"].as_array()?;
-    let url = |name: &str| {
-        assets.iter().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string)
-    };
+    let url = |name: &str| assets.iter().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string);
     Some(Release {
         version: tag.trim_start_matches('v').to_string(),
         notes: v["body"].as_str().unwrap_or("").to_string(),
@@ -75,12 +73,8 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .timeout_global(Some(std::time::Duration::from_secs(120)))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let mut resp = agent
-        .get(url)
-        .header("User-Agent", "HeadsetBridge-updater")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| match e {
+    let mut resp =
+        agent.get(url).header("User-Agent", "HeadsetBridge-updater").header("Accept", "application/vnd.github+json").call().map_err(|e| match e {
             ureq::Error::StatusCode(404) => "no release published yet".to_string(),
             e => e.to_string(),
         })?;
@@ -104,10 +98,10 @@ pub fn pick_release(list_json: &str) -> Option<Release> {
         if o["draft"].as_bool() == Some(true) || o["prerelease"].as_bool() == Some(true) {
             continue;
         }
-        if let Some(r) = parse_release(&o.to_string()) {
-            if best.as_ref().map_or(true, |b| is_newer(&r.version, &b.version)) {
-                best = Some(r);
-            }
+        if let Some(r) = parse_release(&o.to_string())
+            && best.as_ref().is_none_or(|b| is_newer(&r.version, &b.version))
+        {
+            best = Some(r);
         }
     }
     best
@@ -119,7 +113,7 @@ pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 
 /// Whether it is time to ask GitHub again: checking is on, nothing is in progress or
 /// already downloaded, and the last check is at least `CHECK_EVERY` ago (or never happened).
 pub fn should_check(enabled: bool, idle: bool, last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    enabled && idle && last.map_or(true, |t| now.saturating_duration_since(t) >= CHECK_EVERY)
+    enabled && idle && last.is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY)
 }
 
 /// Where a downloaded, verified update waits until the user restarts.
@@ -239,12 +233,10 @@ mod pick_tests {
     use super::*;
 
     fn rel(tag: &str, with_build: bool) -> String {
-        let a = if with_build {
-            format!(r#"{{"name":"{ASSET}","browser_download_url":"https://github.com/x/{ASSET}"}},"#)
-        } else {
-            String::new()
-        };
-        format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"body":"","assets":[{a}{{"name":"SHA256SUMS","browser_download_url":"https://github.com/x/SHA256SUMS"}}]}}"#)
+        let a = if with_build { format!(r#"{{"name":"{ASSET}","browser_download_url":"https://github.com/x/{ASSET}"}},"#) } else { String::new() };
+        format!(
+            r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"body":"","assets":[{a}{{"name":"SHA256SUMS","browser_download_url":"https://github.com/x/SHA256SUMS"}}]}}"#
+        )
     }
 
     #[test]

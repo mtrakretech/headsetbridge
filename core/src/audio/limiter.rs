@@ -54,10 +54,12 @@ mod tests {
     use super::*;
 
     fn sine(amp: f32, n: usize) -> Vec<i16> {
-        (0..n).flat_map(|i| {
-            let s = ((i as f32 * 0.05).sin() * amp) as i16;
-            [s, s]
-        }).collect()
+        (0..n)
+            .flat_map(|i| {
+                let s = ((i as f32 * 0.05).sin() * amp) as i16;
+                [s, s]
+            })
+            .collect()
     }
 
     fn peak(v: &[i16]) -> i32 {

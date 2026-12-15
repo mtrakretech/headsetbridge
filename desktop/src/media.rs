@@ -144,7 +144,13 @@ impl Mpris {
             .filter(|n| n.starts_with(MPRIS_PREFIX))
             .filter_map(|bus| {
                 let status = c
-                    .call_method(Some(bus.as_str()), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER_IFACE, "PlaybackStatus"))
+                    .call_method(
+                        Some(bus.as_str()),
+                        "/org/mpris/MediaPlayer2",
+                        Some("org.freedesktop.DBus.Properties"),
+                        "Get",
+                        &(PLAYER_IFACE, "PlaybackStatus"),
+                    )
                     .ok()?
                     .body()
                     .deserialize::<zbus::zvariant::OwnedValue>()
@@ -211,11 +217,7 @@ fn metadata(c: &zbus::blocking::Connection, bus: &str) -> (String, String, i64) 
     let Ok(v) = reply.body().deserialize::<OwnedValue>() else { return Default::default() };
     let Ok(map) = std::collections::HashMap::<String, OwnedValue>::try_from(v) else { return Default::default() };
     let title = map.get("xesam:title").and_then(|v| String::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
-    let artist = map
-        .get("xesam:artist")
-        .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
-        .map(|a| a.join(", "))
-        .unwrap_or_default();
+    let artist = map.get("xesam:artist").and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok()).map(|a| a.join(", ")).unwrap_or_default();
     let length = map
         .get("mpris:length")
         .and_then(|v| {
@@ -366,9 +368,8 @@ pub fn spawn_watcher(
                 if vol_checked.elapsed() >= Duration::from_secs(1) {
                     vol_checked = Instant::now();
                     let v = crate::pc_capture::pc_volume();
-                    if v.is_some() && v != last_vol {
+                    if let (Some((level, muted)), true) = (v, v != last_vol) {
                         last_vol = v;
-                        let (level, muted) = v.unwrap();
                         if cmds.send(crate::receiver::HubCmd::PcVolume(level, muted)).is_err() {
                             return;
                         }

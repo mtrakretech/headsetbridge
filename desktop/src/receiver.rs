@@ -7,9 +7,9 @@ use crate::notes::{Note, Notes};
 use crate::pc_capture::{PcCapture, SinkMute};
 use crate::player::PwPlayer;
 use crate::settings::Settings;
+use bytes::Bytes;
 use hb_core::audio::{AudioConfig, JitterBuffer, LatencyMode, OpusDecoder, Pop};
 use hb_core::identity::{DeviceIdentity, Fingerprint};
-use bytes::Bytes;
 use hb_core::proto::{AudioPacket, ControlMsg, MediaCmd};
 use hb_core::session::{ReceiverEvent, ReceiverServer};
 use hb_core::trust::TrustStore;
@@ -143,7 +143,11 @@ pub enum HubCmd {
     /// Panic button: stop PC sound to phones, stop ringing, mute every phone, unmute the PC.
     StopAll,
     /// Show a desktop notification (e.g. "update ready").
-    Notify { key: String, title: String, body: String },
+    Notify {
+        key: String,
+        title: String,
+        body: String,
+    },
 }
 
 struct PipelineHandle {
@@ -739,6 +743,7 @@ fn still_online_after(online: &mut HashMap<Fingerprint, std::collections::HashSe
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_pipeline(
     fp: Fingerprint,
     name: String,
@@ -815,19 +820,19 @@ fn spawn_pipeline(
                     let avg = avg_depth.get_or_insert(depth);
                     *avg += (depth - *avg) / 100.0;
                     // Detect the click before resampling: the resampler's delay can push it into the next frame.
-                    if let (Some(marker_arrival), Some(offset)) = (pending_marker, core_to_local) {
-                        if let Some(i) = pcm.iter().position(|s| s.abs() > CLICK_THRESHOLD) {
-                            // Time the click leaves the speaker: queued ring + this frame offset + PW delay.
-                            let ahead_ms = player.fill_ms() + (i / 2) as f32 * 1000.0 / cfg.sample_rate as f32 + player.output_delay_us() as f32 / 1000.0;
-                            let marker_local = marker_arrival as i64 + offset;
-                            let latency = (now as i64 - marker_local) as f32 / 1000.0 + ahead_ms;
-                            eprintln!("latency: {latency:.1} ms (click played on phone → heard in headset)");
-                            if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
-                                v.last_latency_ms = Some(latency);
-                            }
-                            pending_marker = None;
-                            repaint();
+                    if let (Some(marker_arrival), Some(offset)) = (pending_marker, core_to_local)
+                        && let Some(i) = pcm.iter().position(|s| s.abs() > CLICK_THRESHOLD)
+                    {
+                        // Time the click leaves the speaker: queued ring + this frame offset + PW delay.
+                        let ahead_ms = player.fill_ms() + (i / 2) as f32 * 1000.0 / cfg.sample_rate as f32 + player.output_delay_us() as f32 / 1000.0;
+                        let marker_local = marker_arrival as i64 + offset;
+                        let latency = (now as i64 - marker_local) as f32 / 1000.0 + ahead_ms;
+                        eprintln!("latency: {latency:.1} ms (click played on phone → heard in headset)");
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.last_latency_ms = Some(latency);
                         }
+                        pending_marker = None;
+                        repaint();
                     }
                     let out = drift.process(&pcm, *avg, jb.target_ms() as f32);
                     let gain = f32::from_bits(vol.load(Ordering::Relaxed));

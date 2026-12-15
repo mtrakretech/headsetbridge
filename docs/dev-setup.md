@@ -6,4 +6,4 @@
 - PipeWire dev headers 1.6.2 (`libpipewire-0.3-dev`), clang/libclang (for pipewire-sys bindgen)
 - Android SDK at `~/Android/Sdk`: platforms 35 + 36, build-tools 35/36, NDK 30.0.16248370, platform-tools (adb)
 - Export for builds: `export ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=~/Android/Sdk/ndk/30.0.16248370`
-- Phone: POCO X4 GT, Developer options → USB debugging + USB debugging (Security settings)
+- A phone for testing: Developer options → USB debugging + USB debugging (Security settings)

@@ -18,13 +18,8 @@ pub enum WaveStyle {
     Orb,
 }
 
-pub const ALL: [(WaveStyle, &str); 5] = [
-    (WaveStyle::Bars, "Bars"),
-    (WaveStyle::Equalizer, "Equalizer"),
-    (WaveStyle::Ribbon, "Ribbon"),
-    (WaveStyle::Dots, "Dots"),
-    (WaveStyle::Orb, "Orb"),
-];
+pub const ALL: [(WaveStyle, &str); 5] =
+    [(WaveStyle::Bars, "Bars"), (WaveStyle::Equalizer, "Equalizer"), (WaveStyle::Ribbon, "Ribbon"), (WaveStyle::Dots, "Dots"), (WaveStyle::Orb, "Orb")];
 
 /// Height of a wave in points.
 pub const HEIGHT: f32 = 56.0;

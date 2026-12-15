@@ -62,9 +62,7 @@ impl ServerCertVerifier for PinnedServer {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         match self.pin {
-            Some(pin) if fingerprint_of(end_entity) != pin => {
-                Err(rustls::Error::General("server fingerprint does not match pairing".into()))
-            }
+            Some(pin) if fingerprint_of(end_entity) != pin => Err(rustls::Error::General("server fingerprint does not match pairing".into())),
             _ => Ok(ServerCertVerified::assertion()),
         }
     }

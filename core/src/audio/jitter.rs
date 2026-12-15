@@ -94,10 +94,10 @@ impl JitterBuffer {
         }
         self.last_transit = Some(transit);
         self.track_spike(transit, arrival_us);
-        if let Some(next) = self.next_seq {
-            if pkt.seq < next {
-                return; // too late, already played or skipped
-            }
+        if let Some(next) = self.next_seq
+            && pkt.seq < next
+        {
+            return; // too late, already played or skipped
         }
         self.frames.insert(pkt.seq, pkt.payload);
     }

@@ -47,13 +47,13 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut found = false;
         while Instant::now() < deadline {
-            if let Ok(ServiceEvent::ServiceResolved(s)) = rx.recv_timeout(Duration::from_millis(500)) {
-                if s.get_property_val_str("fp") == Some(fp) {
-                    assert_eq!(s.get_port(), 47999);
-                    assert_eq!(s.get_property_val_str("name"), Some("Test PC"));
-                    found = true;
-                    break;
-                }
+            if let Ok(ServiceEvent::ServiceResolved(s)) = rx.recv_timeout(Duration::from_millis(500))
+                && s.get_property_val_str("fp") == Some(fp)
+            {
+                assert_eq!(s.get_port(), 47999);
+                assert_eq!(s.get_property_val_str("name"), Some("Test PC"));
+                found = true;
+                break;
             }
         }
         let _ = browser.shutdown();

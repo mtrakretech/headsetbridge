@@ -25,7 +25,7 @@ async fn main() {
     let n = cfg.samples_per_frame();
     let mut tick = tokio::time::interval(Duration::from_millis(cfg.frame_ms as u64));
     let mut phase = 0.0f32;
-    for frame in 0u64.. {
+    for frame in 0..u64::MAX {
         tick.tick().await;
         let click = frame % 300 == 0 && frame > 0;
         let pcm: Vec<i16> = (0..n * 2)

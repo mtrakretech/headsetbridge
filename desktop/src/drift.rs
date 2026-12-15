@@ -20,8 +20,8 @@ impl DriftCorrector {
     /// `chunk_frames` = samples per channel in each `process` input (one codec frame).
     pub fn new(_sample_rate: u32, channels: u8, chunk_frames: usize) -> Self {
         let channels = channels as usize;
-        let resampler = Async::<f32>::new_poly(1.0, 1.01, PolynomialDegree::Septic, chunk_frames, channels, FixedAsync::Input)
-            .expect("valid resampler parameters");
+        let resampler =
+            Async::<f32>::new_poly(1.0, 1.01, PolynomialDegree::Septic, chunk_frames, channels, FixedAsync::Input).expect("valid resampler parameters");
         Self { resampler, channels, chunk: chunk_frames, ratio: 1.0, scratch: vec![0.0; chunk_frames * channels] }
     }
 

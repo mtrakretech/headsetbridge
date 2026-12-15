@@ -4,9 +4,9 @@ use super::{CLOSE_PAIRING_ENDED, CLOSE_PROTOCOL, CLOSE_REJECTED, CLOSE_SHUTDOWN,
 use crate::audio::AudioConfig;
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
 use crate::proto::{AudioPacket, ControlMsg, MediaCmd, PROTOCOL_VERSION, read_frame, write_frame};
-use bytes::Bytes;
 use crate::transport::{peer_fingerprint, server_config};
 use crate::trust::TrustStore;
+use bytes::Bytes;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,38 +30,105 @@ struct Pending {
 #[derive(Debug)]
 pub enum ReceiverEvent {
     /// An unknown phone wants to pair; show `code` and call `approve` or `reject`.
-    PairingRequest { fp: Fingerprint, name: String, code: String },
+    PairingRequest {
+        fp: Fingerprint,
+        name: String,
+        code: String,
+    },
     /// The pairing request for `fp` is over (phone left, timed out, or replaced): drop its prompt.
-    PairingEnded { fp: Fingerprint },
+    PairingEnded {
+        fp: Fingerprint,
+    },
     /// A paired phone connected (whether or not it streams). `conn` matches `PhoneOffline`.
-    PhoneOnline { fp: Fingerprint, conn: u64, name: String },
+    PhoneOnline {
+        fp: Fingerprint,
+        conn: u64,
+        name: String,
+    },
     /// Connection `conn` of phone `fp` closed.
-    PhoneOffline { fp: Fingerprint, conn: u64 },
+    PhoneOffline {
+        fp: Fingerprint,
+        conn: u64,
+    },
     /// A paired phone started streaming. Packets arrive with their arrival time (µs).
     /// `conn` identifies this stream; the matching `PhoneDisconnected` carries the same value.
-    PhoneConnected { fp: Fingerprint, conn: u64, name: String, config: AudioConfig, audio: mpsc::Receiver<(AudioPacket, u64)> },
+    PhoneConnected {
+        fp: Fingerprint,
+        conn: u64,
+        name: String,
+        config: AudioConfig,
+        audio: mpsc::Receiver<(AudioPacket, u64)>,
+    },
     /// The stream `conn` of phone `fp` stopped or its connection closed.
-    PhoneDisconnected { fp: Fingerprint, conn: u64 },
-    Marker { fp: Fingerprint, capture_ts_us: u64, arrival_us: u64 },
+    PhoneDisconnected {
+        fp: Fingerprint,
+        conn: u64,
+    },
+    Marker {
+        fp: Fingerprint,
+        capture_ts_us: u64,
+        arrival_us: u64,
+    },
     /// The phone changed its playback volume on this PC (0.0–4.0).
-    RemoteVolume { fp: Fingerprint, volume: f32 },
+    RemoteVolume {
+        fp: Fingerprint,
+        volume: f32,
+    },
     /// The phone muted or unmuted itself on this PC.
-    RemoteMute { fp: Fingerprint, muted: bool },
+    RemoteMute {
+        fp: Fingerprint,
+        muted: bool,
+    },
     /// A phone notification (or incoming call when `call`).
-    Notify { fp: Fingerprint, id: String, app: String, title: String, text: String, call: bool },
-    NotifyRemoved { fp: Fingerprint, id: String },
+    Notify {
+        fp: Fingerprint,
+        id: String,
+        app: String,
+        title: String,
+        text: String,
+        call: bool,
+    },
+    NotifyRemoved {
+        fp: Fingerprint,
+        id: String,
+    },
     /// What the phone's media player is showing.
-    NowPlaying { fp: Fingerprint, app: String, title: String, artist: String, playing: bool },
+    NowPlaying {
+        fp: Fingerprint,
+        app: String,
+        title: String,
+        artist: String,
+        playing: bool,
+    },
     /// The phone pressed a media button for the PC's player.
-    MediaCommand { fp: Fingerprint, cmd: MediaCmd },
-    Battery { fp: Fingerprint, percent: u8, charging: bool },
+    MediaCommand {
+        fp: Fingerprint,
+        cmd: MediaCmd,
+    },
+    Battery {
+        fp: Fingerprint,
+        percent: u8,
+        charging: bool,
+    },
     /// The phone wants (or no longer wants) the PC's sound.
-    RequestPcAudio { fp: Fingerprint, on: bool },
-    SeekTo { fp: Fingerprint, position_ms: u64 },
+    RequestPcAudio {
+        fp: Fingerprint,
+        on: bool,
+    },
+    SeekTo {
+        fp: Fingerprint,
+        position_ms: u64,
+    },
     /// Always within 0.0..=1.0.
-    SetPcVolume { fp: Fingerprint, level: f32 },
+    SetPcVolume {
+        fp: Fingerprint,
+        level: f32,
+    },
     /// The phone's "pause the PC while I play" choice.
-    PausePcMedia { fp: Fingerprint, on: bool },
+    PausePcMedia {
+        fp: Fingerprint,
+        on: bool,
+    },
 }
 
 struct Inner {
@@ -96,7 +163,8 @@ impl ReceiverServer {
         let cfg = server_config(&id, Arc::new(|_: &Fingerprint| true));
         // Both IPv6 and IPv4 (a dual-stack socket), so phones that resolve the PC's name to
         // an IPv6 address connect too; plain IPv4 if this system has no IPv6.
-        let endpoint = match dual_stack(port).and_then(|sock| quinn::Endpoint::new(Default::default(), Some(cfg.clone()), sock, Arc::new(quinn::TokioRuntime))) {
+        let endpoint = match dual_stack(port).and_then(|sock| quinn::Endpoint::new(Default::default(), Some(cfg.clone()), sock, Arc::new(quinn::TokioRuntime)))
+        {
             Ok(ep) => ep,
             Err(_) => quinn::Endpoint::server(cfg, SocketAddr::from(([0, 0, 0, 0], port)))?,
         };
