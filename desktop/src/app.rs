@@ -3,6 +3,7 @@
 
 use crate::icons::{self, Icon};
 use crate::media::NowPlaying;
+use crate::nic::{Nic, nics, same_subnet};
 use crate::notes::Note;
 use crate::receiver::{Hub, HubCmd, PhoneView};
 use crate::settings::Settings;
@@ -293,121 +294,6 @@ impl App {
     }
 }
 
-/// What kind of network a PC address belongs to, so people can tell them apart.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum NicKind {
-    Wifi,
-    Usb,
-    Ethernet,
-    Vpn,
-    Mobile,
-    Other,
-}
-
-impl NicKind {
-    fn label(self) -> &'static str {
-        match self {
-            NicKind::Wifi => "Wi-Fi",
-            NicKind::Usb => "USB tethering",
-            NicKind::Ethernet => "Ethernet cable",
-            NicKind::Vpn => "VPN",
-            NicKind::Mobile => "Mobile modem",
-            NicKind::Other => "Network",
-        }
-    }
-    fn hint(self) -> &'static str {
-        match self {
-            NicKind::Wifi => "Use this when your phone is on the same Wi-Fi.",
-            NicKind::Usb => "Use this when the phone is plugged in by USB with tethering on.",
-            NicKind::Ethernet => "This PC's wired connection. Works when the phone is on the same router.",
-            NicKind::Vpn => "Only works when the phone is on the same VPN.",
-            NicKind::Mobile => "A mobile-data modem. Phones usually can't reach this.",
-            NicKind::Other => "Try this if the others don't work.",
-        }
-    }
-    fn color(self) -> Color32 {
-        match self {
-            NicKind::Wifi => accent2(),
-            NicKind::Usb => OK,
-            NicKind::Ethernet => accent(),
-            _ => muted(),
-        }
-    }
-    fn order(self) -> u8 {
-        match self {
-            NicKind::Wifi => 0,
-            NicKind::Usb => 1,
-            NicKind::Ethernet => 2,
-            NicKind::Vpn => 3,
-            NicKind::Mobile => 4,
-            NicKind::Other => 5,
-        }
-    }
-}
-
-/// One address of this PC a phone can connect to.
-#[derive(Clone, Debug)]
-struct Nic {
-    ip: std::net::IpAddr,
-    name: String,
-    kind: NicKind,
-}
-
-/// Wi-Fi, cable, USB… from the adapter's name (Linux `wlp3s0`, `enp5s0`; Windows "Wi-Fi", "Ethernet 2").
-fn classify_nic(name: &str, wireless: bool) -> NicKind {
-    let n = name.to_ascii_lowercase();
-    let starts = |ps: &[&str]| ps.iter().any(|p| n.starts_with(p));
-    let has = |ps: &[&str]| ps.iter().any(|p| n.contains(p));
-    if has(&["tailscale", "nordlynx", "wireguard", "openvpn", "vpn", "proton"]) || starts(&["tun", "tap", "wg", "zt", "ppp", "utun"]) {
-        NicKind::Vpn
-    } else if starts(&["usb", "rndis", "ipheth"]) || has(&["rndis", "remote ndis", "tether"]) {
-        NicKind::Usb
-    } else if wireless || starts(&["wl", "wlan", "wifi", "ath"]) || has(&["wi-fi", "wifi", "wireless", "wlan"]) {
-        NicKind::Wifi
-    } else if starts(&["ww", "rmnet", "cdc-wdm"]) || has(&["mobile", "cellular", "broadband"]) {
-        NicKind::Mobile
-    } else if starts(&["en", "eth", "em"]) || has(&["ethernet", "local area", "lan"]) {
-        NicKind::Ethernet
-    } else {
-        NicKind::Other
-    }
-}
-
-fn is_wireless_nic(name: &str) -> bool {
-    std::path::Path::new("/sys/class/net").join(name).join("wireless").exists()
-}
-
-/// The addresses of this PC that phones may connect to, best first.
-fn nics() -> Vec<Nic> {
-    let mut v: Vec<Nic> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| !i.is_loopback() && i.ip().is_ipv4() && !i.is_link_local() && !is_virtual_nic(&i.name))
-        .map(|i| {
-            let kind = classify_nic(&i.name, cfg!(target_os = "linux") && is_wireless_nic(&i.name));
-            Nic { ip: i.ip(), name: i.name, kind }
-        })
-        .collect();
-    v.sort_by_key(|n| n.kind.order());
-    v
-}
-
-/// True when two IPv4 addresses are on the same /24 (so both reach the same router).
-fn same_subnet(a: std::net::IpAddr, b: std::net::IpAddr) -> bool {
-    match (a, b) {
-        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
-        _ => false,
-    }
-}
-
-/// Container/VM bridges a phone can never reach: listing them only confuses the connect page.
-fn is_virtual_nic(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    ["docker", "br-", "veth", "virbr", "lxc", "lxd", "vmnet", "vboxnet", "podman", "cni", "flannel", "kube"].iter().any(|p| name.starts_with(p))
-        // Windows adapter names: Hyper-V/WSL switches, VirtualBox, VMware, VPN-free loopbacks.
-        || ["vethernet", "virtualbox", "vmware", "hyper-v", "loopback pseudo", "bluetooth network"].iter().any(|p| lower.contains(p))
-}
-
 fn mode_label(m: LatencyMode) -> (&'static str, &'static str) {
     match m {
         LatencyMode::Low => ("Low latency", "Fastest; best on a strong Wi-Fi or USB"),
@@ -496,8 +382,9 @@ impl eframe::App for App {
 
         #[cfg(not(windows))]
         {
-            title_bar(ui, &snap.pc_name);
-            resize_edges(&ctx);
+            crate::chrome::title_bar(ui, &snap.pc_name);
+            crate::chrome::resize_edges(&ctx);
+            crate::chrome::window_border(&ctx);
         }
 
         egui::Panel::left("nav")
@@ -1355,6 +1242,7 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool 
     icons::paint(p, egui::Rect::from_center_size(rect.left_center() + egui::vec2(24.0, 0.0), Vec2::splat(20.0)), icon, col);
     p.text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, crate::text::medium(14.5), col);
     ui.add_space(2.0);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -1431,87 +1319,6 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let x = egui::lerp(rect.left() + 13.0..=rect.right() - 13.0, t);
     p.circle_filled(egui::pos2(x, rect.center().y), 10.0, Color32::WHITE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A GNOME-style title bar: centred title, round minimize / maximize / close buttons.
-#[cfg(not(windows))]
-fn title_bar(ui: &mut egui::Ui, pc_name: &str) {
-    use egui::{Align2, Sense, Vec2, ViewportCommand as V};
-    egui::Panel::top("title").exact_size(46.0).show_separator_line(false).frame(egui::Frame::new().fill(sidebar())).show(ui, |ui| {
-        let ctx = ui.ctx().clone();
-        let rect = ui.max_rect();
-        let bar = ui.interact(rect, egui::Id::unique("hb_title_drag"), Sense::click_and_drag());
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if bar.drag_started_by(egui::PointerButton::Primary) {
-            ctx.send_viewport_cmd(V::StartDrag);
-        }
-        if bar.double_clicked() {
-            ctx.send_viewport_cmd(V::Maximized(!maximized));
-        }
-        if bar.secondary_clicked() {
-            // Nothing: GNOME's window menu isn't reachable from here.
-        }
-        let title = if pc_name.is_empty() { "HeadsetBridge".to_string() } else { format!("HeadsetBridge · {pc_name}") };
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, title, crate::text::semibold(13.5), text());
-        ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, border()));
-        // Round buttons on the right: close, maximize, minimize.
-        let d = 28.0;
-        for (i, kind) in [0u8, 1, 2].into_iter().enumerate() {
-            let c = egui::pos2(rect.right() - 22.0 - i as f32 * (d + 8.0), rect.center().y);
-            let r = egui::Rect::from_center_size(c, Vec2::splat(d));
-            let resp = ui.interact(r, egui::Id::unique(("hb_title_btn", kind)), Sense::click());
-            let fill = match (kind, resp.hovered()) {
-                (0, true) => theme::DANGER,
-                (_, true) => theme::mix(surface_hi(), text(), 0.12),
-                _ => surface_hi(),
-            };
-            ui.painter().circle_filled(c, d / 2.0, fill);
-            let (glyph, sz) = match kind {
-                0 => (Icon::Close, 14.0),
-                1 => (Icon::Maximize, 11.0),
-                _ => (Icon::Minimize, 14.0),
-            };
-            let col = if kind == 0 && resp.hovered() { Color32::WHITE } else { text() };
-            icons::paint(ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(sz)), glyph, col);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                ctx.send_viewport_cmd(match kind {
-                    0 => V::Close,
-                    1 => V::Maximized(!maximized),
-                    _ => V::Minimized(true),
-                });
-            }
-        }
-    });
-}
-
-/// Without a system frame, the window edges resize it.
-#[cfg(not(windows))]
-fn resize_edges(ctx: &egui::Context) {
-    use egui::{CursorIcon as C, ResizeDirection as D};
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
-        return;
-    }
-    let screen = ctx.content_rect();
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    let m = 6.0;
-    let (l, r, t, b) = (pos.x < screen.left() + m, pos.x > screen.right() - m, pos.y < screen.top() + m, pos.y > screen.bottom() - m);
-    let dir = match (l, r, t, b) {
-        (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
-        (_, true, true, _) => Some((D::NorthEast, C::ResizeNorthEast)),
-        (true, _, _, true) => Some((D::SouthWest, C::ResizeSouthWest)),
-        (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
-        (true, ..) => Some((D::West, C::ResizeWest)),
-        (_, true, ..) => Some((D::East, C::ResizeEast)),
-        (_, _, true, _) => Some((D::North, C::ResizeNorth)),
-        (.., true) => Some((D::South, C::ResizeSouth)),
-        _ => None,
-    };
-    if let Some((d, c)) = dir {
-        ctx.set_cursor_icon(c);
-        if ctx.input(|i| i.pointer.primary_pressed()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
-        }
-    }
 }
 
 /// A labelled 0–N% slider for a setting.
@@ -1675,20 +1482,8 @@ fn percentless_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeIncl
 
 #[cfg(test)]
 mod tests {
-    use super::{NicKind, ago, classify_nic};
+    use super::ago;
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn adapters_are_told_apart() {
-        assert_eq!(classify_nic("enp5s0", false), NicKind::Ethernet);
-        assert_eq!(classify_nic("wlxcc79cfa9d7dc", false), NicKind::Wifi);
-        assert_eq!(classify_nic("wlp3s0", false), NicKind::Wifi);
-        assert_eq!(classify_nic("Wi-Fi", false), NicKind::Wifi);
-        assert_eq!(classify_nic("Ethernet 2", false), NicKind::Ethernet);
-        assert_eq!(classify_nic("tailscale0", false), NicKind::Vpn);
-        assert_eq!(classify_nic("usb0", false), NicKind::Usb);
-        assert_eq!(classify_nic("eth1", true), NicKind::Wifi, "sysfs says wireless");
-    }
 
     #[test]
     fn relative_times() {

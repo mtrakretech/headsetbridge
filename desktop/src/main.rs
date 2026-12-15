@@ -6,10 +6,13 @@ mod alerts;
 mod app;
 #[cfg_attr(windows, path = "win/autostart.rs")]
 mod autostart;
+#[cfg(not(windows))]
+mod chrome;
 mod discovery;
 mod drift;
 mod icons;
 mod media;
+mod nic;
 mod notes;
 #[cfg_attr(windows, path = "win/pc_capture.rs")]
 mod pc_capture;
