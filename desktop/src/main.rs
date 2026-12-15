@@ -138,7 +138,9 @@ fn main() {
             .with_inner_size([app::DEFAULT_SIZE.0, app::DEFAULT_SIZE.1])
             .with_min_inner_size([app::MIN_SIZE.0, app::MIN_SIZE.1])
             .with_title("HeadsetBridge")
-            .with_decorations(true)
+            // Windows keeps its own title bar; elsewhere we draw a GNOME-style one (GNOME draws
+            // a plain square frame for apps like this).
+            .with_decorations(cfg!(windows))
             .with_transparent(true)
             .with_app_id("app.headsetbridge")
             .with_icon(icon),
