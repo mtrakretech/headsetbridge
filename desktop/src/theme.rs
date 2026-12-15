@@ -199,6 +199,8 @@ pub fn apply(ctx: &egui::Context) {
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        // Thin scroll bars that float over the content and fade away, instead of a fat track.
+        style.spacing.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 4.0, floating_allocated_width: 0.0, ..egui::style::ScrollStyle::floating() };
         style.spacing.button_padding = egui::vec2(16.0, 8.0);
         style.spacing.slider_width = 220.0;
         style.spacing.slider_rail_height = 6.0;
@@ -286,7 +288,8 @@ pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, a: Color3
 /// The accent fill for logos and big buttons: a gradient when enabled, else flat.
 pub fn accent_fill(p: &egui::Painter, rect: egui::Rect, radius: f32) {
     if gradients() {
-        gradient_rect(p, rect, radius, accent(), accent2());
+        // A gentle sheen (accent toward half way to the second accent), not a rainbow.
+        gradient_rect(p, rect, radius, mix(accent(), Color32::WHITE, 0.10), mix(accent(), accent2(), 0.55));
     } else {
         p.rect_filled(rect, radius, accent());
     }
@@ -299,32 +302,30 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// App/window icon: accent gradient disc with a white headphone arc.
+/// The app icon: the headset glyph on the accent gradient (assets/app-icon.svg).
+pub const APP_ICON_SVG: &str = include_str!("../assets/app-icon.svg");
+
+/// Rasterises an SVG to straight (non-premultiplied) RGBA, `size` pixels square.
+pub fn render_svg_rgba(svg: &str, size: u32) -> Vec<u8> {
+    use resvg::{tiny_skia, usvg};
+    let Ok(tree) = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()) else {
+        return vec![0; (size * size * 4) as usize];
+    };
+    let Some(mut pix) = tiny_skia::Pixmap::new(size, size) else { return Vec::new() };
+    let k = size as f32 / tree.size().width();
+    resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pix.as_mut());
+    pix.pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect()
+}
+
+/// App/window icon pixels at `size`.
 pub fn icon_rgba(size: u32) -> Vec<u8> {
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let c = size as f32 / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            let d = (dx * dx + dy * dy).sqrt() / c;
-            let i = ((y * size + x) * 4) as usize;
-            if d > 1.0 {
-                continue;
-            }
-            let l = Look::default();
-            let col = mix(c32(l.accent), c32(l.accent2), (x + y) as f32 / (2 * size) as f32);
-            let (mut r, mut g, mut b) = (col.r(), col.g(), col.b());
-            // Headband: upper ring segment; ear cups: two rounded blocks.
-            let ring = (d - 0.55).abs() < 0.07 && dy < 0.1 * c;
-            let cup = dy > -0.05 * c && dy < 0.42 * c && (dx.abs() - 0.52 * c).abs() < 0.13 * c;
-            if ring || cup {
-                (r, g, b) = (255, 255, 255);
-            }
-            let alpha = ((1.0 - d) * c * 2.0).clamp(0.0, 1.0);
-            px[i..i + 4].copy_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
-        }
-    }
-    px
+    render_svg_rgba(APP_ICON_SVG, size)
 }
 
 #[cfg(test)]
@@ -350,6 +351,28 @@ mod tests {
             assert!(contrast >= 7.0, "{}: text contrast {contrast:.1}", p.0);
         }
         assert!(preset("Nope").is_none());
+    }
+
+    #[test]
+    fn app_icon_renders_opaque_in_the_middle() {
+        let px = icon_rgba(64);
+        assert_eq!(px.len(), 64 * 64 * 4);
+        assert!(px[(32 * 64 + 32) * 4 + 3] == 255, "centre is solid");
+        assert!(px[3] == 0, "rounded corner is transparent");
+    }
+
+    /// Dev helper: `cargo test -p hb-desktop write_store_icons -- --ignored` rewrites the PNGs.
+    #[test]
+    #[ignore]
+    fn write_store_icons() {
+        let svg = include_str!("../assets/app-icon-square.svg");
+        let px = render_svg_rgba(svg, 1024);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let file = std::fs::File::create(root.join("ios/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png")).unwrap();
+        let mut enc = png::Encoder::new(file, 1024, 1024);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
     }
 
     #[test]

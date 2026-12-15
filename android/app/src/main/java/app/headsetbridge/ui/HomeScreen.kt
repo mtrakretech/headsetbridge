@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import app.headsetbridge.core.WaveStyle
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -331,7 +333,24 @@ private fun SettingsTab() {
     Section("Smart pause") {
         ToggleRow("Pause the PC when the phone plays", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
         ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
-        ToggleRow("Reconnect automatically", "Finds your paired PC again, even after its address changes.", autoConnect) { s.setAutoConnect(it) }
+        ToggleRow("Connect automatically", "Connects to your paired PC when the app opens and finds it again if its address changes.", autoConnect) { s.setAutoConnect(it) }
+        val autoStream by s.autoStream.collectAsStateWithLifecycle()
+        ToggleRow("Start streaming when the app opens", "Sends the phone's sound as soon as the PC is connected. Android asks you to confirm capture each time.", autoStream) { s.setAutoStream(it) }
+    }
+
+    Section("Sound animation") {
+        val wave by s.waveStyle.collectAsStateWithLifecycle()
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WaveStyle.entries.forEach { w ->
+                Box(
+                    Modifier.clip(RoundedCornerShape(50)).background(if (wave == w) Hb.Accent1 else Hb.SurfaceHi)
+                        .clickable { s.setWaveStyle(w) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text(w.label, color = if (wave == w) Hb.OnAccent else Hb.Text) }
+            }
+        }
+        var t by remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(Unit) { while (true) androidx.compose.runtime.withFrameMillis { t = it / 1000f } }
+        SoundWave(level = 0.55f + 0.4f * kotlin.math.sin(t * 1.7f), style = wave)
     }
 
     Section("Latency") {
@@ -488,9 +507,82 @@ private fun HeroCard(
     }
 }
 
-/** A live, scrolling sound wave of what the phone is sending. */
+/** A live sound animation of what the phone is sending, in the style chosen in Settings. */
 @Composable
-private fun SoundWave(level: Float) {
+private fun SoundWave(level: Float, style: WaveStyle = CoreBridge.settings.waveStyle.collectAsStateWithLifecycle().value) {
+    if (style == WaveStyle.Bars) {
+        ScrollingBars(level)
+        return
+    }
+    var t by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) { while (true) androidx.compose.runtime.withFrameMillis { t = it / 1000f } }
+    val lvl = kotlin.math.sqrt(level.coerceIn(0f, 1f))
+    val live = lvl > 0.02f
+    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
+        val h = size.height
+        val w = size.width
+        val mid = h / 2f
+        fun mixc(f: Float) = androidx.compose.ui.graphics.lerp(Hb.Accent1, Hb.Accent2, f.coerceIn(0f, 1f))
+        val idle = Hb.Outline
+        when (style) {
+            WaveStyle.Equalizer -> {
+                val n = 24
+                val gap = 4.dp.toPx()
+                val bw = (w - gap * (n - 1)) / n
+                for (k in 0 until n) {
+                    val tilt = 1f - 0.55f * k / n
+                    val wave = 0.4f + 0.6f * (kotlin.math.sin(k * 0.9f + t * 5f) * 0.5f + 0.5f)
+                    val bh = (3.dp.toPx() + (h - 3.dp.toPx()) * lvl * wave * tilt).coerceIn(3.dp.toPx(), h)
+                    val x = k * (bw + gap)
+                    val col = if (live) mixc(k / n.toFloat()) else idle
+                    drawRoundRect(col, Offset(x, h - bh), Size(bw, bh), androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                    if (live) drawRoundRect(col.copy(alpha = 0.8f), Offset(x, (h - bh - 5.dp.toPx()).coerceAtLeast(0f)), Size(bw, 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+                }
+            }
+            WaveStyle.Ribbon -> {
+                val amp = mid * lvl.coerceAtLeast(0.04f)
+                listOf(Triple(0.35f, 1.3f, 0f), Triple(0.6f, 1.0f, 1.7f), Triple(1f, 0.8f, 3.1f)).forEachIndexed { i, (alpha, speed, phase) ->
+                    val path = Path()
+                    val steps = (w / 3.dp.toPx()).toInt().coerceAtLeast(8)
+                    for (s in 0..steps) {
+                        val u = s / steps.toFloat()
+                        val env = kotlin.math.sin(u * Math.PI.toFloat())
+                        val y = (kotlin.math.sin(u * 9f + t * 3f * speed + phase) * 0.6f + kotlin.math.sin(u * 4f - t * 2f * speed) * 0.4f) * amp * env
+                        if (s == 0) path.moveTo(0f, mid + y) else path.lineTo(u * w, mid + y)
+                    }
+                    drawPath(path, if (live) mixc(i / 2f).copy(alpha = alpha) else idle, style = Stroke(width = (if (i == 2) 3 else 2).dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                }
+            }
+            WaveStyle.Dots -> {
+                val n = 24
+                val step = w / n
+                for (k in 0 until n) {
+                    val wave = 0.5f + 0.5f * kotlin.math.sin(k * 0.45f - t * 4.5f)
+                    val r = 2.dp.toPx() + (mid - 2.dp.toPx()) * lvl * wave
+                    drawCircle(if (live) mixc(k / n.toFloat()) else idle, r.coerceAtLeast(2.dp.toPx()), Offset(step * (k + 0.5f), mid))
+                }
+            }
+            else -> { // Orb
+                val c = Offset(w / 2f, mid)
+                for (k in 0 until 3) {
+                    val phase = (t * (0.4f + lvl * 0.9f) + k / 3f) % 1f
+                    val r = mid * (0.35f + 0.65f * phase) * (0.6f + 0.4f * lvl)
+                    drawCircle(Hb.Accent1.copy(alpha = (1f - phase) * 0.8f * lvl.coerceAtLeast(0.15f)), r, c, style = Stroke(2.dp.toPx()))
+                }
+                drawCircle(mixc(0.5f), mid * (0.28f + 0.2f * lvl * (0.7f + 0.3f * kotlin.math.abs(kotlin.math.sin(t * 9f)))), c)
+                for (side in listOf(-1f, 1f)) for (k in 1..6) {
+                    val x = c.x + side * (mid + k * (w / 2f - mid) / 7f)
+                    val bh = ((3.dp.toPx() + h * 0.45f * lvl * (0.5f + 0.5f * kotlin.math.sin(k * 0.8f - t * 5f))) * (1f - k / 8f)).coerceAtLeast(3.dp.toPx())
+                    drawRoundRect(mixc(k / 6f).copy(alpha = if (live) 0.9f else 0.25f), Offset(x - 1.5.dp.toPx(), mid - bh / 2), Size(3.dp.toPx(), bh), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+                }
+            }
+        }
+    }
+}
+
+/** Scrolling history of the level: the classic look. */
+@Composable
+private fun ScrollingBars(level: Float) {
     val bars = 32
     val history = remember { androidx.compose.runtime.mutableStateListOf<Float>().apply { repeat(bars) { add(0f) } } }
     LaunchedEffect(Unit) {

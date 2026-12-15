@@ -8,19 +8,54 @@ const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 const LUCIDE: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
 
-/// Inter for text (with Medium and SemiBold weights), Lucide for icons, and
-/// Noto Sans Arabic as a fallback so Arabic-script text renders.
-pub fn font_definitions() -> egui::FontDefinitions {
+/// A font file from the desktop itself, for the "System" choice.
+fn system_font() -> Option<Vec<u8>> {
+    [
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+}
+
+/// Font choices offered in Appearance.
+pub fn font_choices() -> Vec<&'static str> {
+    let mut v = vec!["Inter", "Ubuntu", "Mono"];
+    if system_font().is_some() {
+        v.insert(1, "System");
+    }
+    v
+}
+
+/// The chosen UI font first (Inter by default, with Medium and SemiBold weights), Lucide for
+/// icons, and Noto Sans Arabic as a fallback so Arabic-script text renders.
+pub fn font_definitions(choice: &str) -> egui::FontDefinitions {
     use egui::{FontData, FontFamily};
     use std::sync::Arc;
     let mut f = egui::FontDefinitions::default();
     for (name, bytes) in [("inter", INTER), ("inter-medium", INTER_MEDIUM), ("inter-semibold", INTER_SEMIBOLD), ("lucide", LUCIDE), ("noto-arabic", ARABIC)] {
         f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
-    // Inter replaces egui's thin default face; emoji and other fallbacks stay after it.
-    let rest: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default().into_iter().filter(|n| n != "Ubuntu-Light").collect();
-    for (fam, first) in [(FontFamily::Proportional, "inter"), (FontFamily::Name(MEDIUM.into()), "inter-medium"), (FontFamily::Name(SEMIBOLD.into()), "inter-semibold")] {
-        let mut list = vec![first.to_string(), "noto-arabic".to_string()];
+    // The fallbacks after the main face: emoji and other symbols from egui's defaults.
+    let rest: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default().into_iter().filter(|n| n != "Ubuntu-Light" && n != "Hack").collect();
+    let (regular, medium, semibold): (String, String, String) = match choice {
+        "System" => match system_font() {
+            Some(bytes) => {
+                f.font_data.insert("system".into(), Arc::new(FontData::from_owned(bytes)));
+                ("system".into(), "system".into(), "system".into())
+            }
+            None => ("inter".into(), "inter-medium".into(), "inter-semibold".into()),
+        },
+        "Ubuntu" => ("Ubuntu-Light".into(), "Ubuntu-Light".into(), "Ubuntu-Light".into()),
+        "Mono" => ("Hack".into(), "Hack".into(), "Hack".into()),
+        _ => ("inter".into(), "inter-medium".into(), "inter-semibold".into()),
+    };
+    for (fam, first) in [(FontFamily::Proportional, regular), (FontFamily::Name(MEDIUM.into()), medium), (FontFamily::Name(SEMIBOLD.into()), semibold)] {
+        let mut list = vec![first, "noto-arabic".to_string()];
         list.extend(rest.iter().cloned());
         f.families.insert(fam, list);
     }
@@ -129,7 +164,7 @@ mod tests {
 
     /// x of each laid-out glyph, in text order.
     fn xs(text: &str) -> Vec<(char, f32)> {
-        let fonts = egui::epaint::text::Fonts::new(egui::epaint::TextOptions::default(), font_definitions());
+        let fonts = egui::epaint::text::Fonts::new(egui::epaint::TextOptions::default(), font_definitions("Inter"));
         let mut fonts = fonts;
         let g = fonts.with_pixels_per_point(1.0).layout_no_wrap(text.into(), egui::FontId::proportional(16.0), egui::Color32::WHITE);
         g.rows[0].row.glyphs.iter().map(|gl| (gl.chr, gl.pos.x)).collect()
@@ -141,7 +176,7 @@ mod tests {
         let g = xs("سڵاو");
         let x = |c| g.iter().find(|(ch, _)| *ch == c).unwrap().1;
         assert!(x('س') > x('و'), "{g:?}");
-        let fonts = egui::epaint::text::Fonts::new(egui::epaint::TextOptions::default(), font_definitions());
+        let fonts = egui::epaint::text::Fonts::new(egui::epaint::TextOptions::default(), font_definitions("Inter"));
         let mut fonts = fonts;
         let mut f = fonts.with_pixels_per_point(1.0);
         for c in ['ڵ', 'ڕ', 'ێ', 'ۆ', 'ە', 'ڤ', 'گ', 'چ', 'پ', 'ژ', 'ع', 'ة'] {
