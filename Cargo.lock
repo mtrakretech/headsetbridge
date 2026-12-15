@@ -2397,6 +2397,7 @@ dependencies = [
  "pipewire",
  "png 0.18.1",
  "resvg",
+ "ring",
  "rtrb",
  "rubato",
  "serde",

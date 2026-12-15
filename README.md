@@ -26,7 +26,8 @@ Free and open source, no accounts, no cloud: everything stays on your own networ
 - **Your look:** themes, colours, corner roundness, font (Inter, System, Ubuntu, Mono) and
   interface size. On the PC, `Ctrl +`, `Ctrl -` and `Ctrl 0` zoom in, out and reset.
 - **Kurdish, Arabic and Persian** text shows correctly.
-- **Updates** from this repository's releases, checked against SHA-256 checksums.
+- **Updates** from this repository's releases. PC updates are verified against signed
+  SHA-256 checksums; Android's own installer checks the app signature.
 
 ## Install
 
@@ -72,8 +73,11 @@ Download from [Releases](../../releases/latest):
 
 See [docs/dev-setup.md](docs/dev-setup.md). Tests: `cargo test --workspace` and
 `cd android && ./gradlew testDebugUnitTest`.
-Releases: bump `VERSION` and `desktop/Cargo.toml`, push, then tag `vX.Y.Z`; the Release
-workflow builds Linux, Windows and the signed APK and publishes them with `SHA256SUMS`.
+Releases: run `tools/release.sh X.Y.Z` on `main`. It bumps the version, runs the tests,
+pushes and tags; the Release workflow then builds Linux, Windows and the signed APK and
+publishes them with a signed `SHA256SUMS`. One-time setup: add the update signing key as the
+repository secret `HB_UPDATE_KEY` (`gh secret set HB_UPDATE_KEY < key.pem`); without it the
+release is unsigned and PC apps refuse to install it.
 
 ## Licence
 

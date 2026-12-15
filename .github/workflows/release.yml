@@ -59,8 +59,16 @@ jobs:
           (cd android && ./gradlew --no-daemon assembleRelease)
           cp android/app/build/outputs/apk/release/app-release.apk "dist/HeadsetBridge-${GITHUB_REF_NAME#v}.apk"
 
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Checksums (signed)
+        env:
+          HB_UPDATE_KEY: ${{ secrets.HB_UPDATE_KEY }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS
+          # Apps refuse to install an update whose SHA256SUMS lacks a valid signature.
+          if [ -z "$HB_UPDATE_KEY" ]; then echo "::warning::No HB_UPDATE_KEY secret: release is unsigned, in-app updates will refuse it"; exit 0; fi
+          echo "$HB_UPDATE_KEY" > "$RUNNER_TEMP/upd.pem"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/upd.pem" -in SHA256SUMS -out SHA256SUMS.sig
+          rm -f "$RUNNER_TEMP/upd.pem"
 
       - name: Publish
         env: { GH_TOKEN: "${{ github.token }}" }

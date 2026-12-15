@@ -13,12 +13,25 @@ pub const ASSET: &str = "hb-desktop-windows-x86_64.exe";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_BINARY: u64 = 200 * 1024 * 1024;
 
+/// Public key (Ed25519) that releases' `SHA256SUMS` are signed with. The private half lives
+/// only in the GitHub secret `HB_UPDATE_KEY`. Without a valid signature nothing is installed.
+const UPDATE_PUBLIC_KEY: [u8; 32] = [
+    0x26, 0x11, 0x5f, 0xed, 0x9a, 0x18, 0x01, 0xed, 0xd4, 0x54, 0x2f, 0x67, 0xe7, 0x64, 0x78, 0xbb, 0x99, 0xc7, 0x00, 0xeb, 0x50, 0x7e, 0xb4, 0x0b, 0x3f, 0x02,
+    0x67, 0x16, 0x7a, 0xc0, 0x81, 0x29,
+];
+
+/// Whether `sig` is a valid signature of `data` by the release key.
+pub fn signature_ok(data: &[u8], sig: &[u8]) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, UPDATE_PUBLIC_KEY).verify(data, sig).is_ok()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
     pub notes: String,
     pub binary_url: String,
     pub sums_url: String,
+    pub sig_url: Option<String>,
 }
 
 /// "v1.2.3" or "1.2.3" → (1, 2, 3).
@@ -50,6 +63,7 @@ pub fn parse_release(json: &str) -> Option<Release> {
         notes: v["body"].as_str().unwrap_or("").to_string(),
         binary_url: url(ASSET)?,
         sums_url: url("SHA256SUMS")?,
+        sig_url: url("SHA256SUMS.sig"),
     })
 }
 
@@ -125,7 +139,14 @@ fn staged_path() -> Result<std::path::PathBuf, String> {
 /// yet: the verified file waits next to the app until `apply_and_restart`.
 pub fn download(r: &Release) -> Result<(), String> {
     use sha2::{Digest, Sha256};
-    let sums = String::from_utf8_lossy(&get(&r.sums_url, 64 * 1024)?).to_string();
+    let sums_raw = get(&r.sums_url, 64 * 1024)?;
+    // The checksums themselves must be signed by us: a bare checksum from the same place as
+    // the binary proves nothing if that place was tampered with.
+    let sig_url = r.sig_url.as_deref().ok_or("this release is not signed; nothing was installed")?;
+    if !signature_ok(&sums_raw, &get(sig_url, 1024)?) {
+        return Err("the release signature is not valid; nothing was installed".into());
+    }
+    let sums = String::from_utf8_lossy(&sums_raw).to_string();
     let want = sum_for(&sums, ASSET).ok_or("release has no checksum for this PC's build")?;
     let bin = get(&r.binary_url, MAX_BINARY)?;
     let got = format!("{:x}", Sha256::digest(&bin));
@@ -177,6 +198,24 @@ pub fn restart() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_signature_is_accepted_and_tampering_rejected() {
+        // "hello" signed with the release key using `openssl pkeyutl -sign -rawin`.
+        let sig: [u8; 64] = [
+            0x33, 0xe2, 0xf8, 0x55, 0x1c, 0x4d, 0x52, 0xa0, 0x95, 0x09, 0x93, 0x10, 0xe5, 0x6f, 0xe6, 0xc7, 0x3a, 0x42, 0x18, 0xd5, 0x7e, 0x3a, 0x8e, 0xdc,
+            0xe3, 0x88, 0x2a, 0x70, 0xd1, 0x60, 0xb8, 0x6b, 0xe3, 0xab, 0x40, 0x2e, 0x43, 0xa2, 0x9b, 0x23, 0xf0, 0x5a, 0x47, 0x3b, 0xc9, 0x8e, 0x1d, 0x0f,
+            0x16, 0x6b, 0x51, 0x24, 0xce, 0xe8, 0xdb, 0xfb, 0x04, 0xee, 0xf2, 0xd6, 0x19, 0x69, 0x6c, 0x07,
+        ];
+        assert!(signature_ok(b"hello", &sig));
+        assert!(!signature_ok(b"hellp", &sig));
+    }
+
+    #[test]
+    fn garbage_signature_is_rejected() {
+        assert!(!signature_ok(b"abc", &[0u8; 64]));
+        assert!(!signature_ok(b"abc", b"short"));
+    }
 
     const RELEASE: &str = r#"{"tag_name":"v0.3.1","body":"Faster pairing","assets":[
         {"name":"HeadsetBridge-0.3.1.apk","browser_download_url":"https://github.com/o/r/releases/download/v0.3.1/HeadsetBridge-0.3.1.apk"},
