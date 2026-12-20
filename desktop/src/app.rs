@@ -33,6 +33,9 @@ enum Page {
 pub struct App {
     hub: Hub,
     page: Page,
+    /// Showing the mini player; the full window's size to go back to.
+    mini: bool,
+    before_mini: Option<Vec2>,
     /// The open text-message composer: phone, number, message.
     sms_to: Option<(Fingerprint, String, String)>,
     lan_ips: Vec<Nic>,
@@ -249,6 +252,8 @@ impl App {
             hub,
             page,
             sms_to: None,
+            mini: false,
+            before_mini: None,
             lan_ips: nics(),
             lan_checked: std::time::Instant::now(),
             fitted: false,
@@ -302,7 +307,9 @@ impl App {
             ctx.set_fonts(crate::text::font_definitions(&settings.ui_font));
             self.font_applied = settings.ui_font.clone();
         }
-        self.track_geometry(ctx, settings);
+        if !self.mini {
+            self.track_geometry(ctx, settings);
+        }
         // A window that remembers its place opens there; only a first-ever window is fitted.
         if !self.fitted && settings.window.is_some() {
             self.fitted = true;
@@ -474,11 +481,26 @@ impl eframe::App for App {
             }
         };
 
+        let want_mini = self.hub.state.lock().unwrap().mini;
+        if want_mini != self.mini {
+            self.set_mini(&ctx, want_mini);
+        }
+
         #[cfg(not(windows))]
         {
             crate::chrome::title_bar(ui, &snap.pc_name);
             crate::chrome::resize_edges(&ctx);
             crate::chrome::window_border(&ctx);
+        }
+
+        if self.mini {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(16, 12)))
+                .show(ui, |ui| self.mini_player(ui, &snap));
+            if snap.phones.iter().any(|(_, p)| p.streaming) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            return;
         }
 
         egui::Panel::left("nav")
@@ -587,6 +609,14 @@ impl App {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(2.0);
+            let mini = egui::Button::new(RichText::new("Mini player").color(muted()))
+                .fill(theme::surface())
+                .corner_radius(10.0)
+                .min_size(Vec2::new(ui.available_width(), 30.0));
+            if ui.add(mini).on_hover_text("A small window with just the controls").clicked() {
+                self.hub.state.lock().unwrap().mini = true;
+            }
+            ui.add_space(8.0);
             let busy = snap.ringing.is_some() || snap.phones.iter().any(|(_, p)| (p.streaming && !p.muted) || p.receiving_pc);
             let stop = egui::Button::new(RichText::new("Stop everything").color(if busy { Color32::WHITE } else { muted() }))
                 .fill(if busy { DANGER } else { theme::surface() })
@@ -1136,6 +1166,98 @@ impl App {
             text.clear();
         }
         self.sms_to = Some((fp, std::mem::take(to), std::mem::take(text)));
+    }
+
+    /// Switches between the full window and the mini player.
+    fn set_mini(&mut self, ctx: &egui::Context, on: bool) {
+        use egui::ViewportCommand as V;
+        self.mini = on;
+        if on {
+            self.before_mini = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+            ctx.send_viewport_cmd(V::Maximized(false));
+            // The full window's minimum size would stop it from getting this small.
+            ctx.send_viewport_cmd(V::MinInnerSize(Vec2::new(360.0, 170.0)));
+            ctx.send_viewport_cmd(V::InnerSize(Vec2::new(440.0, 196.0)));
+            ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        } else {
+            ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(V::MinInnerSize(Vec2::new(MIN_SIZE.0, MIN_SIZE.1)));
+            if let Some(size) = self.before_mini.take() {
+                ctx.send_viewport_cmd(V::InnerSize(size));
+            }
+        }
+    }
+
+    /// The mini player: the playing (or first) phone with its essential controls.
+    fn mini_player(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let phone = snap.phones.iter().filter(|(_, p)| p.online || p.streaming).min_by_key(|(_, p)| (!p.playing(), p.name.clone()));
+        ui.horizontal(|ui| {
+            match phone {
+                Some((_, v)) => {
+                    avatar(ui, &v.name, 30.0, v.playing());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let title = v.now_playing.as_ref().map(|np| if np.title.is_empty() { np.app.clone() } else { np.title.clone() });
+                        ui.label(RichText::new(title.unwrap_or_else(|| v.name.clone())).strong());
+                        let sub = match &v.now_playing {
+                            Some(np) if !np.artist.is_empty() => format!("{} · {}", np.artist, v.name),
+                            _ => {
+                                if v.playing() {
+                                    format!("{} · playing", v.name)
+                                } else {
+                                    v.name.clone()
+                                }
+                            }
+                        };
+                        ui.label(RichText::new(sub).small().color(muted()));
+                    });
+                }
+                None => {
+                    ui.label(RichText::new("Waiting for your phone").color(muted()));
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("⤢ Full").on_hover_text("Back to the full window").clicked() {
+                    self.hub.state.lock().unwrap().mini = false;
+                }
+            });
+        });
+        let Some((fp, v)) = phone else { return };
+        let fp = *fp;
+        ui.add_space(6.0);
+        // A thin live level bar instead of the big animation.
+        let target = if v.muted || v.receiving_pc || !v.streaming { 0.0 } else { v.level };
+        let m = self.meters.entry(fp).or_insert(0.0);
+        *m = if target > *m { target } else { *m * 0.86 + target * 0.14 };
+        let level = *m;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, surface_hi());
+        let mut fill = rect;
+        fill.set_width(rect.width() * level.clamp(0.0, 1.0));
+        ui.painter().rect_filled(fill, 2.0, accent());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if icon_button(ui, Icon::Prev, false).on_hover_text("Previous").clicked() {
+                self.send(HubCmd::PhoneMedia(fp, MediaCmd::Previous));
+            }
+            let playing = v.now_playing.as_ref().map(|n| n.playing).unwrap_or(v.playing());
+            if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, true).on_hover_text("Play / pause").clicked() {
+                self.send(HubCmd::PhoneMedia(fp, MediaCmd::PlayPause));
+            }
+            if icon_button(ui, Icon::Next, false).on_hover_text("Next").clicked() {
+                self.send(HubCmd::PhoneMedia(fp, MediaCmd::Next));
+            }
+            ui.add_space(8.0);
+            if icon_button(ui, if v.muted { Icon::Muted } else { Icon::Speaker }, v.muted).on_hover_text(if v.muted { "Unmute" } else { "Mute" }).clicked() {
+                self.send(HubCmd::SetMute(fp, !v.muted));
+            }
+            let mut vol = v.volume;
+            ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(60.0);
+            if ui.add_enabled(!v.muted, egui::Slider::new(&mut vol, 0.0..=hb_core::audio::MAX_VOLUME).show_value(false)).changed() {
+                self.send(HubCmd::SetVolume(fp, vol));
+            }
+            ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).small().color(muted()));
+        });
     }
 
     /// Opens the file dialog off the UI thread and sends what was chosen to the phone.

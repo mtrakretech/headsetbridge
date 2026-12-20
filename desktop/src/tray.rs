@@ -146,7 +146,24 @@ impl ksni::Tray for Tray {
             (p, st.settings.clone())
         };
         let mut m: Vec<MenuItem<Self>> = vec![
-            StandardItem { label: "Open HeadsetBridge".into(), activate: Box::new(|t: &mut Self| t.window.show()), ..Default::default() }.into(),
+            StandardItem {
+                label: "Open HeadsetBridge".into(),
+                activate: Box::new(|t: &mut Self| {
+                    t.hub.state.lock().unwrap().mini = false;
+                    t.window.show();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Mini player".into(),
+                activate: Box::new(|t: &mut Self| {
+                    t.hub.state.lock().unwrap().mini = true;
+                    t.window.show();
+                }),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
         ];
         if phones.is_empty() {

@@ -73,6 +73,7 @@ fn build_menu(t: &Tray) -> Menu {
         (p, st.settings.clone())
     };
     let _ = m.append(&MenuItem::with_id("open", "Open HeadsetBridge", true, None));
+    let _ = m.append(&MenuItem::with_id("mini", "Mini player", true, None));
     let _ = m.append(&PredefinedMenuItem::separator());
     if phones.is_empty() {
         let _ = m.append(&MenuItem::new("No phones connected", false, None));
@@ -130,7 +131,14 @@ fn act(t: &Tray, id: &str) {
     let phone = |h: &str| Fingerprint::from_hex(h).ok();
     let view = |fp: &Fingerprint| t.hub.state.lock().unwrap().phones.get(fp).map(|p| (p.muted, p.receiving_pc));
     match id {
-        "open" => t.window.show(),
+        "open" => {
+            t.hub.state.lock().unwrap().mini = false;
+            t.window.show();
+        }
+        "mini" => {
+            t.hub.state.lock().unwrap().mini = true;
+            t.window.show();
+        }
         "stop" => send(HubCmd::StopAll),
         "muteall" => {
             let st = t.hub.state.lock().unwrap();

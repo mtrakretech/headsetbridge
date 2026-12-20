@@ -152,6 +152,8 @@ pub struct HubState {
     pub hotkeys_error: Option<String>,
     /// The system's dark mode, checked every few seconds (None: no preference).
     pub system_dark: Option<bool>,
+    /// The window shows the mini player (set by the app or the tray).
+    pub mini: bool,
 }
 
 // Commands are rare (user clicks), so the large Settings variant costs nothing that matters.
