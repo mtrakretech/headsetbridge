@@ -28,6 +28,7 @@ enum Page {
     Alerts,
     Appearance,
     Settings,
+    About,
 }
 
 pub struct App {
@@ -56,6 +57,8 @@ pub struct App {
     name_edit: Option<String>,
     /// The sidebar logo (the app icon), made for this window.
     logo: Option<egui::TextureHandle>,
+    /// The developer's photo on the About page.
+    developer: Option<egui::TextureHandle>,
     /// Alerts page shows History instead of new alerts.
     alerts_history: bool,
     /// Output devices for "Play on", refreshed now and then.
@@ -218,6 +221,7 @@ impl App {
             Some("alerts") => Page::Alerts,
             Some("appearance") => Page::Appearance,
             Some("settings") => Page::Settings,
+            Some("about") => Page::About,
             _ => Page::Home,
         };
         #[cfg(debug_assertions)]
@@ -267,6 +271,7 @@ impl App {
             later: None,
             name_edit: None,
             logo: None,
+            developer: None,
             alerts_history: false,
             outputs: crate::player::outputs(),
             history_query: String::new(),
@@ -520,6 +525,7 @@ impl eframe::App for App {
                 Page::Alerts => self.alerts_page(ui, &snap),
                 Page::Appearance => self.appearance_page(ui, settings.clone()),
                 Page::Settings => self.settings_page(ui, &snap, settings.clone()),
+                Page::About => self.about_page(ui),
             });
         });
 
@@ -588,11 +594,7 @@ impl App {
                 ui.ctx().load_texture("app-logo", img, egui::TextureOptions::LINEAR)
             });
             ui.painter().image(logo.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
-                ui.label(RichText::new(&snap.pc_name).small().color(muted()));
-            });
+            ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
         });
         ui.add_space(22.0);
         let alerts = if snap.notes.is_empty() { "Alerts".to_string() } else { format!("Alerts  ·  {}", snap.notes.len()) };
@@ -602,6 +604,7 @@ impl App {
             (Page::Alerts, Icon::Bell, alerts.as_str()),
             (Page::Appearance, Icon::Palette, "Appearance"),
             (Page::Settings, Icon::Gear, "Settings"),
+            (Page::About, Icon::Info, "About"),
         ] {
             if nav_item(ui, icon, label, self.page == page) {
                 self.page = page;
@@ -1848,6 +1851,90 @@ impl App {
         if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
         }
+    }
+}
+
+/// Who made the app and how to reach them (same as the phone apps).
+mod developer {
+    pub const NAME: &str = "MTR";
+    pub const ROLE: &str = "Developer of HeadsetBridge";
+    pub const WHATSAPP: &str = "9647502156167";
+    pub const GITHUB: &str = "https://github.com/mtrakretech/headsetbridge";
+}
+
+impl App {
+    fn about_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("About").font(crate::text::semibold(26.0)));
+        ui.add_space(12.0);
+        let tex = self.developer.get_or_insert_with(|| {
+            let (w, h, px) = crate::clipboard::decode_png(include_bytes!("../assets/developer.png")).unwrap_or((1, 1, vec![0, 0, 0, 0]));
+            ui.ctx().load_texture("developer", egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR)
+        });
+        let tex = tex.clone();
+        section(ui, "Developer", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::splat(88.0)).corner_radius(44.0));
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(developer::NAME).size(22.0).strong());
+                    ui.label(RichText::new(developer::ROLE).color(muted()));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let wa = egui::Button::new(RichText::new("WhatsApp").color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(0x25, 0xD3, 0x66));
+                        if ui.add(wa).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://wa.me/{}", developer::WHATSAPP)));
+                        }
+                        if ui.button("GitHub").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(developer::GITHUB));
+                        }
+                    });
+                });
+            });
+        });
+        let upd = self.update.lock().unwrap().clone();
+        section(ui, "Updates", |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("HeadsetBridge {}", crate::update::CURRENT)).strong());
+                    let (line, col) = match &upd {
+                        Upd::Idle => ("Not checked yet".to_string(), muted()),
+                        Upd::Checking => ("Checking GitHub…".to_string(), muted()),
+                        Upd::UpToDate => ("You have the latest version".to_string(), OK),
+                        Upd::Available(r) => (format!("Version {} is available", r.version), accent()),
+                        Upd::Downloading(v) => (format!("Downloading and verifying {v}…"), muted()),
+                        Upd::Ready(v) => (format!("Version {v} is ready. Restart to update."), OK),
+                        Upd::Failed(e) => (e.clone(), DANGER),
+                    };
+                    ui.label(RichText::new(line).small().color(col));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &upd {
+                    Upd::Available(r) => {
+                        if ui.add(egui::Button::new(RichText::new("Download").color(on_accent())).fill(accent())).clicked() {
+                            self.run_update(Some(r.clone()));
+                        }
+                    }
+                    Upd::Ready(_) => {
+                        if ui.add(egui::Button::new(RichText::new("Restart to update").color(on_accent())).fill(accent())).clicked()
+                            && let Err(e) = crate::update::apply_and_restart()
+                        {
+                            *self.update.lock().unwrap() = Upd::Failed(e);
+                        }
+                    }
+                    Upd::Checking | Upd::Downloading(_) => {
+                        ui.spinner();
+                    }
+                    _ => {
+                        if ui.button("Check for updates").clicked() {
+                            self.run_update(None);
+                        }
+                    }
+                });
+            });
+            ui.label(RichText::new("Update options are in Settings → Updates.").small().color(muted()));
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("HeadsetBridge {} · free and open · phone, PC and iPhone", env!("CARGO_PKG_VERSION"))).small().color(muted()));
     }
 }
 

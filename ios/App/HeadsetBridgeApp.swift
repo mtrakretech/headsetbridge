@@ -407,7 +407,23 @@ struct SettingsTab: View {
                     Text("New versions arrive through TestFlight automatically.")
                     Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
                 }
-                Section("About") {
+                Section("Developer") {
+                    HStack(spacing: 16) {
+                        Image("Developer").resizable().scaledToFill()
+                            .frame(width: 64, height: 64).clipShape(Circle())
+                            .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("MTR").font(.title3.bold())
+                            Text("Developer of HeadsetBridge").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    Link(destination: URL(string: "https://wa.me/9647502156167")!) {
+                        Label("WhatsApp", systemImage: "message.fill").foregroundStyle(Color(red: 0.15, green: 0.83, blue: 0.4))
+                    }
+                    Link(destination: URL(string: "https://github.com/mtrakretech/headsetbridge")!) {
+                        Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
                 }
             }
