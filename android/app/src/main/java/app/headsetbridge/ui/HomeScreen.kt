@@ -112,26 +112,36 @@ import uniffi.hb_core_ffi.MediaCmd
 private enum class Tab(val label: String, val icon: Int) {
     Stream("Stream", R.drawable.ic_headphones),
     Pcs("PCs", R.drawable.ic_computer),
+    Share("Share", R.drawable.ic_share_sync),
     Settings("Settings", R.drawable.ic_settings),
 }
 
 @Composable
 fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.Stream) }
+    val st = CoreBridge.settings
+    val filesOn by st.fileSharing.collectAsStateWithLifecycle()
+    val clipOn by st.clipboardSync.collectAsStateWithLifecycle()
+    val smsOn by st.smsFromPc.collectAsStateWithLifecycle()
+    // The Share tab exists only while something in it is turned on.
+    val shareOn = filesOn || clipOn || smsOn
+    val tabs = Tab.entries.filter { it != Tab.Share || shareOn }
+    if (tab !in tabs) tab = Tab.Stream
     Scaffold(
         containerColor = Hb.Bg,
         bottomBar = {
-            NavigationBar(containerColor = Hb.Surface, tonalElevation = 0.dp) {
-                Tab.entries.forEach { t ->
+            NavigationBar(containerColor = Hb.Surface, tonalElevation = 0.dp, modifier = Modifier.border(width = 0.5.dp, color = Hb.Outline)) {
+                tabs.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
                         onClick = { tab = t },
                         icon = { Icon(painterResource(t.icon), null) },
                         label = { Text(t.label) },
+                        alwaysShowLabel = true,
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Hb.OnAccent,
-                            selectedTextColor = Hb.Text,
-                            indicatorColor = Hb.Accent1,
+                            selectedIconColor = Hb.Accent1,
+                            selectedTextColor = Hb.Accent1,
+                            indicatorColor = Hb.Accent1.copy(alpha = 0.14f),
                             unselectedIconColor = Hb.Muted,
                             unselectedTextColor = Hb.Muted,
                         ),
@@ -149,6 +159,7 @@ fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
             when (tab) {
                 Tab.Stream -> StreamTab(onStartStreaming, onStopStreaming)
                 Tab.Pcs -> PcsTab()
+                Tab.Share -> ShareTab()
                 Tab.Settings -> SettingsTab()
             }
             Spacer(Modifier.height(8.dp))
@@ -219,7 +230,6 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                 Text(if (muted) "Muted on the PC" else "How loud this phone plays on the PC", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
             }
             PcSoundCard(displayName)
-            FilesSection(displayName)
             StopEverything()
         }
     }
@@ -349,7 +359,13 @@ private fun SettingsTab() {
         ) { s.setStopWhenAway(it) }
     }
 
+    val filesOn by s.fileSharing.collectAsStateWithLifecycle()
     Section("Extras") {
+        ToggleRow(
+            "File sharing",
+            "Send files to the PC and receive files from it. Shown in the Share tab.",
+            filesOn,
+        ) { s.setFileSharing(it) }
         ToggleRow(
             "Clipboard sync",
             "Text copied on the PC can be pasted here. Text you copy here goes to the PC when you open HeadsetBridge (Android allows reading the clipboard only then).",
@@ -451,28 +467,11 @@ private fun SettingsTab() {
 private fun PermissionsSection(resumes: Int) {
     val ctx = LocalContext.current
     val items = remember(resumes) { Perms.checklist(ctx) }
-    val missing = items.count { !it.granted }
-    var open by remember { mutableStateOf(false) }
-    Section(if (missing == 0) "Permissions · all set" else "Permissions · $missing to allow") {
-        // Only what still needs the user is shown; granted ones fold into one tidy line.
-        for (p in items.filter { !it.granted }) PermissionRow(p.title, p.why) { p.grant(ctx) }
-        val granted = items.filter { it.granted }
-        if (granted.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(Hb.radius)).clickable { open = !open }.padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.ic_check), null, tint = Hb.Ok, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("${granted.size} granted", color = Hb.Ok, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text(if (open) "Hide" else "Show", color = Hb.Muted, style = MaterialTheme.typography.labelMedium)
-            }
-            AnimatedVisibility(open) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 26.dp)) {
-                    granted.forEach { Text(it.title, color = Hb.Muted, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        }
+    val missing = items.filter { !it.granted }
+    // Everything allowed: nothing to show at all.
+    if (missing.isEmpty()) return
+    Section("Permissions · ${missing.size} to allow") {
+        for (p in missing) PermissionRow(p.title, p.why) { p.grant(ctx) }
     }
 }
 
@@ -494,10 +493,7 @@ private fun PermissionRow(title: String, help: String, onGrant: () -> Unit) {
 @Composable
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).background(Hb.AccentBrush),
-            contentAlignment = Alignment.Center,
-        ) { Icon(painterResource(R.drawable.ic_headphones), null, tint = Hb.OnAccent, modifier = Modifier.size(24.dp)) }
+        androidx.compose.foundation.Image(painterResource(R.drawable.app_logo), null, modifier = Modifier.size(44.dp))
         Spacer(Modifier.width(12.dp))
         Column {
             Text("HeadsetBridge", style = MaterialTheme.typography.titleLarge)

@@ -191,6 +191,7 @@ object CoreBridge {
             override fun onClipboard(text: String) {
                 if (!settings.clipboardSync.value) return
                 lastClip = text
+                _lastClip.value = text
                 scope.launch(kotlinx.coroutines.Dispatchers.Main) {
                     runCatching {
                         appContext.getSystemService(android.content.ClipboardManager::class.java)
@@ -232,6 +233,7 @@ object CoreBridge {
             }
         }
         AutoRules.start(appContext, scope)
+        scope.launch { settings.fileSharing.collect { sender.setAcceptFiles(it) } }
         // Keep home-screen widgets current.
         scope.launch {
             combine(_state, _streaming, _pcName) { a, b, c -> Triple(a, b, c) }
@@ -364,6 +366,10 @@ object CoreBridge {
 
     fun isConnected() = _state.value is ConnState.Connected
 
+    private val _lastClip = MutableStateFlow<String?>(null)
+    /** The last text synced either way, for the Share tab. */
+    val lastClipShown: StateFlow<String?> = _lastClip
+
     /** Sends a file copy to the PC; the copy is deleted afterwards. */
     fun sendFile(path: String, name: String) {
         sender.sendFile(path, name, true)
@@ -382,6 +388,7 @@ object CoreBridge {
         }.getOrNull()
         if (text.isNullOrEmpty() || text == lastClip) return
         lastClip = text
+        _lastClip.value = text
         sender.clipboard(text)
     }
 

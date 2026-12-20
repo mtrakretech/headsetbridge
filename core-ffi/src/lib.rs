@@ -143,6 +143,8 @@ pub struct HbSender {
     files_dir: PathBuf,
     /// Outgoing transfers the user cancelled.
     cancelled: Arc<Mutex<std::collections::HashSet<u64>>>,
+    /// Files from the PC are accepted (file sharing on).
+    accept_files: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[uniffi::export]
@@ -165,6 +167,7 @@ impl HbSender {
             listener: Arc::new(Mutex::new(None)),
             files_dir,
             cancelled: Arc::new(Mutex::new(Default::default())),
+            accept_files: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }))
     }
 
@@ -188,6 +191,8 @@ impl HbSender {
             let l = self.listener.clone();
             let mut files = hb_core::files::Incoming::new(self.files_dir.clone());
             let cancelled = self.cancelled.clone();
+            let accept = self.accept_files.clone();
+            let sup_for_refuse = sup.clone();
             let mut names: std::collections::HashMap<u64, (String, u64)> = Default::default();
             self.rt.spawn(async move {
                 use hb_core::files::Event as F;
@@ -200,6 +205,13 @@ impl HbSender {
                             && !names.contains_key(id)
                         {
                             cancelled.lock().unwrap().insert(*id);
+                            continue;
+                        }
+                        // File sharing off on the phone: refuse what the PC offers.
+                        if let M::FileOffer { id, .. } = &m
+                            && !accept.load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            sup_for_refuse.send_control(M::FileCancel { id: *id });
                             continue;
                         }
                         let Some(e) = files.handle(&m) else { continue };
@@ -382,6 +394,11 @@ impl HbSender {
     /// Tells the PC what happened to its text message `id` (empty `error` = sent).
     pub fn sms_result(&self, id: u64, error: String) {
         self.control(hb_core::proto::ControlMsg::SmsResult { id, error: clip(error, 300) });
+    }
+
+    /// Whether files from the PC are accepted (the phone's file-sharing switch).
+    pub fn set_accept_files(&self, on: bool) {
+        self.accept_files.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Stops an outgoing transfer.

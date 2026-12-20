@@ -36,6 +36,9 @@ class AppSettings(context: Context) {
     private val _clipboard = MutableStateFlow(prefs.getBoolean(CLIPBOARD, false))
     /** Clipboard sync with the PC (text). Off unless turned on. */
     val clipboardSync: StateFlow<Boolean> = _clipboard
+    private val _files = MutableStateFlow(prefs.getBoolean(FILE_SHARING, true))
+    /** Send and receive files with the PC. */
+    val fileSharing: StateFlow<Boolean> = _files
     private val _sms = MutableStateFlow(prefs.getBoolean(SMS_FROM_PC, false))
     /** The paired PC may send text messages through this phone. Off unless turned on. */
     val smsFromPc: StateFlow<Boolean> = _sms
@@ -76,6 +79,7 @@ class AppSettings(context: Context) {
     fun setForwardNotifications(v: Boolean) { _forward.value = v; prefs.edit().putBoolean(FORWARD, v).apply() }
     fun setOfferStream(v: Boolean) { _offer.value = v; prefs.edit().putBoolean(OFFER_STREAM, v).apply() }
     fun setStopWhenAway(v: Boolean) { _away.value = v; prefs.edit().putBoolean(STOP_WHEN_AWAY, v).apply() }
+    fun setFileSharing(v: Boolean) { _files.value = v; prefs.edit().putBoolean(FILE_SHARING, v).apply() }
     fun setSmsFromPc(v: Boolean) { _sms.value = v; prefs.edit().putBoolean(SMS_FROM_PC, v).apply() }
     fun setClipboardSync(v: Boolean) { _clipboard.value = v; prefs.edit().putBoolean(CLIPBOARD, v).apply() }
     fun setSilenceAll(v: Boolean) { _silenceAll.value = v; prefs.edit().putBoolean(SILENCE_ALL, v).apply() }
@@ -104,6 +108,7 @@ class AppSettings(context: Context) {
         const val FORWARD = "forward_notifications"
         const val CLIPBOARD = "clipboard_sync"
         const val SMS_FROM_PC = "sms_from_pc"
+        const val FILE_SHARING = "file_sharing"
         const val OFFER_STREAM = "offer_stream"
         const val STOP_WHEN_AWAY = "stop_when_away"
         const val SILENCE_ALL = "silence_all"

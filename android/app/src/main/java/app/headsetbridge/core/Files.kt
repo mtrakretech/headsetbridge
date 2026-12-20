@@ -137,7 +137,9 @@ class ShareToPcActivity : Activity() {
                 (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { add(it) }
             }
         }
-        if (uris.isEmpty()) {
+        if (!CoreBridge.settings.fileSharing.value) {
+            Toast.makeText(this, "File sharing is off in HeadsetBridge settings", Toast.LENGTH_SHORT).show()
+        } else if (uris.isEmpty()) {
             Toast.makeText(this, "Nothing to send", Toast.LENGTH_SHORT).show()
         } else if (!CoreBridge.isConnected()) {
             Toast.makeText(this, "Not connected to your PC", Toast.LENGTH_SHORT).show()
