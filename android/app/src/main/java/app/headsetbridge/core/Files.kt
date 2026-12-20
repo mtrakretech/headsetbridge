@@ -41,6 +41,11 @@ object Files {
 
     /** From the core (any thread). */
     fun onEvent(ctx: Context, id: ULong, outgoing: Boolean, name: String, done: ULong, size: ULong, savedPath: String?, error: String?) {
+        // Clipboard images ride on file transfers but never show as files.
+        if (name.startsWith(ClipHistory.IMAGE_PREFIX)) {
+            if (!outgoing && savedPath != null) CoreBridge.onClipImage(File(savedPath))
+            return
+        }
         var t = FileTransfer(id, outgoing, name, done.toLong(), size.toLong(), error = error)
         val old = _list.value.firstOrNull { it.id == id }
         if (old != null && t.size == 0L) t = t.copy(size = old.size, done = old.done)

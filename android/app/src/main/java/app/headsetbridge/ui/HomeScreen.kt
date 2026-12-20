@@ -118,6 +118,10 @@ private enum class Tab(val label: String, val icon: Int) {
 
 @Composable
 fun HomeScreen(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit) {
+    if (ClipUi.open.collectAsStateWithLifecycle().value) {
+        ClipboardScreen()
+        return
+    }
     var tab by rememberSaveable { mutableStateOf(Tab.Stream) }
     val st = CoreBridge.settings
     val filesOn by st.fileSharing.collectAsStateWithLifecycle()
@@ -797,8 +801,8 @@ private fun PcsSection(found: List<FoundPc>, saved: app.headsetbridge.core.Paire
                     // While connected, show the address the link really uses, not an older announcement.
                     val host = if (current && saved != null) saved.host else pc.host
                     val port = if (current && saved != null) saved.port else pc.port
-                    val sub = if (shown != pc.name) "${pc.name} · $host" else "$host:$port"
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace)
+                    val sub = if (shown != pc.name) "${pc.name} · $host" else if (port == PairedPcStore.DEFAULT_PORT) host else "$host:$port"
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = Hb.Muted, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 when {
                     current -> Chip("Connected", Hb.Ok)

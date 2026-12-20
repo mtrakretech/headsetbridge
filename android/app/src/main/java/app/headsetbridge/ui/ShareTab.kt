@@ -32,23 +32,17 @@ internal fun ShareTab() {
     val pc by CoreBridge.pcName.collectAsStateWithLifecycle()
     val history by ClipHistory.items.collectAsStateWithLifecycle()
     val name = pc ?: "your PC"
-    var manager by rememberSaveable { mutableStateOf(false) }
-    BackHandler(manager) { manager = false }
-    if (manager) {
-        ClipboardPage { manager = false }
-        return
-    }
 
     if (files) FilesSection(name)
 
     Section("Clipboard") {
         ToggleRow("Clipboard sync", "Copy on one, paste on the other.", clip) { s.setClipboardSync(it) }
-        val last = history.maxByOrNull { it.time }?.text
+        val last = history.maxByOrNull { it.time }?.let { if (it.isImage) "Picture" else it.text }
         if (last != null) {
             Text("Last: $last", style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { manager = true }, modifier = Modifier.weight(1f)) { Text("History (${history.size})", maxLines = 1) }
+            Button(onClick = { ClipUi.open.value = true }, modifier = Modifier.weight(1f)) { Text("History (${history.size})", maxLines = 1) }
             OutlinedButton(onClick = { CoreBridge.sendClipboardIfNew(ctx) }, enabled = clip, modifier = Modifier.weight(1f)) { Text("Send now", maxLines = 1) }
         }
     }

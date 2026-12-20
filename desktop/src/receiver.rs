@@ -196,6 +196,8 @@ pub enum HubCmd {
     Record(Fingerprint, bool),
     /// From the clipboard thread: the PC copied text; send it to the phones.
     ClipboardOut(String),
+    /// A picture copied on the PC, as PNG.
+    ClipboardImageOut(Vec<u8>),
     /// From the media thread: the PC player's position and track length, ms.
     PcProgress(u64, u64),
     /// From the media thread: the PC's output volume and mute.
@@ -247,12 +249,15 @@ impl Hub {
         let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name_for(&settings), ..Default::default() }));
         let (tx, rx) = mpsc::unbounded_channel();
         let media = crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
-        let (st, out) = (state.clone(), tx.clone());
+        let (st, out, out2) = (state.clone(), tx.clone(), tx.clone());
         let clipboard = crate::clipboard::spawn(
             crate::clipboard::Shared::default(),
             move || st.lock().map(|s| s.settings.clipboard_sync).unwrap_or(false),
             move |text| {
                 let _ = out.send(HubCmd::ClipboardOut(text));
+            },
+            move |png| {
+                let _ = out2.send(HubCmd::ClipboardImageOut(png));
             },
         );
         tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint, media, clipboard));
@@ -315,6 +320,9 @@ async fn run(
     let mut events = server.take_events().expect("events");
     let ctl = server.control_handle();
     let mut incoming: HashMap<Fingerprint, hb_core::files::Incoming> = HashMap::new();
+    // Clipboard pictures in flight (by transfer id) and their own receivers.
+    let mut clip_ids: std::collections::HashSet<u64> = Default::default();
+    let mut clip_incoming: HashMap<Fingerprint, hb_core::files::Incoming> = HashMap::new();
     let fp_hex = id_fp_hex;
     let port = server.local_port();
     let mut advertiser = None;
@@ -527,6 +535,38 @@ async fn run(
                         st.notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now(), can_reply });
                     }
                     ReceiverEvent::File { fp, msg } => {
+                        // Clipboard pictures come over the file channel but are never downloads.
+                        let clip_offer = matches!(&msg, ControlMsg::FileOffer { name, .. } if name.starts_with(crate::clipboard::IMAGE_PREFIX));
+                        if clip_offer && !settings.clipboard_sync {
+                            if let ControlMsg::FileOffer { id, .. } = msg {
+                                server.send_to(fp, ControlMsg::FileCancel { id });
+                            }
+                            continue;
+                        }
+                        if clip_offer && let ControlMsg::FileOffer { id, .. } = &msg {
+                            clip_ids.insert(*id);
+                        }
+                        let is_clip = match &msg {
+                            ControlMsg::FileOffer { id, .. } | ControlMsg::FileChunk { id, .. } | ControlMsg::FileDone { id } | ControlMsg::FileCancel { id } => clip_ids.contains(id),
+                            _ => false,
+                        };
+                        if is_clip {
+                            let inc = clip_incoming.entry(fp).or_insert_with(|| hb_core::files::Incoming::new(crate::transfer::clip_dir()));
+                            match inc.handle(&msg) {
+                                Some(hb_core::files::Event::Saved { id, path }) => {
+                                    clip_ids.remove(&id);
+                                    if let Ok(png) = std::fs::read(&path) {
+                                        clipboard.set_png(png);
+                                    }
+                                    let _ = std::fs::remove_file(&path);
+                                }
+                                Some(hb_core::files::Event::Failed { id, .. }) => {
+                                    clip_ids.remove(&id);
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
                         if !settings.accept_files {
                             if let ControlMsg::FileOffer { id, .. } = msg {
                                 server.send_to(fp, ControlMsg::FileCancel { id });
@@ -819,6 +859,24 @@ async fn run(
                     HubCmd::ClipboardOut(text) => {
                         if settings.clipboard_sync {
                             server.broadcast(ControlMsg::Clipboard { text });
+                        }
+                    }
+                    HubCmd::ClipboardImageOut(png) => {
+                        if settings.clipboard_sync {
+                            let fps: Vec<Fingerprint> = state.lock().unwrap().phones.iter().filter(|(_, v)| v.online && v.features >= 1).map(|(fp, _)| *fp).collect();
+                            let ctl = server.control_handle();
+                            std::thread::spawn(move || {
+                                let name = format!("{}{}.png", crate::clipboard::IMAGE_PREFIX, hb_core::files::new_id());
+                                for fp in fps {
+                                    let mut send = |m: ControlMsg| {
+                                        if matches!(m, ControlMsg::FileChunk { .. }) {
+                                            std::thread::sleep(std::time::Duration::from_millis(6));
+                                        }
+                                        ctl.send_to(fp, m)
+                                    };
+                                    let _ = hb_core::files::send_reader(&mut std::io::Cursor::new(&png), &name, png.len() as u64, hb_core::files::new_id(), &mut send);
+                                }
+                            });
                         }
                     }
                     HubCmd::ClearHistory => {

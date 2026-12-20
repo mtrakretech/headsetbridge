@@ -394,14 +394,42 @@ object CoreBridge {
      */
     fun sendClipboardIfNew(ctx: Context) {
         if (!settings.clipboardSync.value || !::sender.isInitialized) return
-        val text = runCatching {
-            ctx.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
-        }.getOrNull()
+        val clip = runCatching { ctx.getSystemService(android.content.ClipboardManager::class.java).primaryClip }.getOrNull() ?: return
+        val item = clip.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return
+        val mime = clip.description.takeIf { it.mimeTypeCount > 0 }?.getMimeType(0).orEmpty()
+        // A picture we put there ourselves (from the PC or the history) is not new.
+        if (item.uri?.authority == ctx.packageName + ".files") return
+        if (item.uri != null && (mime.startsWith("image/") || ctx.contentResolver.getType(item.uri)?.startsWith("image/") == true)) {
+            val key = item.uri.toString()
+            if (key == lastClip) return
+            lastClip = key
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val tmp = java.io.File(ctx.cacheDir, "clip-in-${System.nanoTime()}")
+                    ctx.contentResolver.openInputStream(item.uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                    // Re-encode as PNG so the PC can read it whatever the source format.
+                    val bmp = android.graphics.BitmapFactory.decodeFile(tmp.path) ?: return@runCatching
+                    tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    val c = ClipHistory.addImage(tmp, fromPc = false)
+                    ClipHistory.sendToPc(c)
+                }
+            }
+            return
+        }
+        val text = runCatching { item.coerceToText(ctx)?.toString() }.getOrNull()
         if (text.isNullOrEmpty() || text == lastClip) return
         lastClip = text
         _lastClip.value = text
         ClipHistory.add(text, fromPc = false)
         sender.clipboard(text)
+    }
+
+    /** An image the PC copied: keep it in history and put it on the phone's clipboard. */
+    fun onClipImage(file: java.io.File) {
+        if (!settings.clipboardSync.value) { file.delete(); return }
+        val c = ClipHistory.addImage(file, fromPc = true)
+        lastClip = ClipHistory.uriFor(appContext, c).toString()
+        scope.launch(kotlinx.coroutines.Dispatchers.Main) { runCatching { ClipHistory.copy(appContext, c) } }
     }
 
     /** Pauses (or resumes) whatever the phone is playing: the notification's Pause/Play button. */

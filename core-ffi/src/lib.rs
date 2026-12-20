@@ -208,7 +208,9 @@ impl HbSender {
                             continue;
                         }
                         // File sharing off on the phone: refuse what the PC offers.
-                        if let M::FileOffer { id, .. } = &m
+                        // Clipboard images ("hb-clip-…") are allowed even with file sharing off.
+                        if let M::FileOffer { id, name, .. } = &m
+                            && !name.starts_with("hb-clip-")
                             && !accept.load(std::sync::atomic::Ordering::Relaxed)
                         {
                             sup_for_refuse.send_control(M::FileCancel { id: *id });

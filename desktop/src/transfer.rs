@@ -17,6 +17,13 @@ pub fn inbox_dir() -> PathBuf {
         .join("HeadsetBridge")
 }
 
+/// Where clipboard pictures land briefly before they go on the clipboard.
+pub fn clip_dir() -> PathBuf {
+    let d = std::env::temp_dir().join("headsetbridge-clip");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Active,
