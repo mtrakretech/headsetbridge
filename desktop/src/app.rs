@@ -1716,6 +1716,17 @@ impl App {
             }
         });
 
+        section(ui, "Backup", |ui| {
+            ui.label(
+                RichText::new(
+                    "One file with your settings, own themes, paired phones and this PC's identity (phones stay paired after a reinstall). Keep it private.",
+                )
+                .small()
+                .color(muted()),
+            );
+            backup_buttons(ui);
+        });
+
         section(ui, "Extras", |ui| {
             toggle_row(ui, &mut s.accept_files, "Accept files from phones", "Files shared to HeadsetBridge on the phone are saved in Downloads/HeadsetBridge.");
             toggle_row(
@@ -2078,6 +2089,56 @@ fn my_themes(ui: &mut egui::Ui, look: &mut theme::Look, mine: &mut Vec<theme::Lo
     });
     ui.data_mut(|d| d.insert_temp(id, name));
     theme_files(ui, look, mine);
+}
+
+/// A backup file read on another thread (contents or the read error), waiting for the UI.
+type BackupInbox = std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>;
+
+/// Back up to Downloads, or restore from a backup file (then the app restarts).
+fn backup_buttons(ui: &mut egui::Ui) {
+    let msg_id = egui::Id::unique("backup-msg");
+    let inbox_id = egui::Id::unique("backup-inbox");
+    let inbox: Option<BackupInbox> = ui.data(|d| d.get_temp(inbox_id));
+    let inbox = inbox.unwrap_or_else(|| {
+        let a = std::sync::Arc::new(std::sync::Mutex::new(None));
+        ui.data_mut(|d| d.insert_temp(inbox_id, a.clone()));
+        a
+    });
+    if let Some(r) = inbox.lock().unwrap().take() {
+        let msg = match r.and_then(|text| crate::backup::restore(&text, &crate::settings::config_dir())) {
+            Ok(_) => match crate::update::restart() {
+                Ok(()) => String::new(),
+                Err(e) => format!("Restored. {e}"),
+            },
+            Err(e) => e,
+        };
+        ui.data_mut(|d| d.insert_temp(msg_id, msg));
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Back up…").on_hover_text("Saves a backup file in Downloads").clicked() {
+            let inbox_dir = crate::transfer::inbox_dir();
+            let dir = inbox_dir.parent().unwrap_or(&inbox_dir);
+            let name = format!("HeadsetBridge backup {}.json", chrono::Local::now().format("%Y-%m-%d"));
+            let path = hb_core::files::free_path(dir, &name);
+            let msg = match crate::backup::make(&crate::settings::config_dir()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
+                Ok(()) => format!("Saved {}", path.display()),
+                Err(e) => format!("Couldn't back up: {e}"),
+            };
+            ui.data_mut(|d| d.insert_temp(msg_id, msg));
+        }
+        if ui.button("Restore…").on_hover_text("Replaces this PC's settings and paired phones with a backup, then restarts").clicked() {
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                if let Some(p) = crate::pick::files("Restore a HeadsetBridge backup").and_then(|v| v.into_iter().next()) {
+                    *inbox.lock().unwrap() = Some(std::fs::read_to_string(&p).map_err(|e| e.to_string()));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    });
+    if let Some(m) = ui.data(|d| d.get_temp::<String>(msg_id)).filter(|m| !m.is_empty()) {
+        ui.label(RichText::new(m).small().color(muted()));
+    }
 }
 
 /// Theme files read on another thread (contents or the read error), waiting for the UI.

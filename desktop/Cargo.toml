@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+hex = "0.4"
 arboard = { version = "3.7", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 directories = "6"

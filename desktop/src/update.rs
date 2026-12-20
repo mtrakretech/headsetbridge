@@ -203,6 +203,11 @@ pub fn cleanup_after_update() {
     }
 }
 
+/// Starts a fresh copy of this app and exits (after restoring a backup).
+pub fn restart() -> Result<(), String> {
+    restart_into(&exe_path()?)
+}
+
 /// Starts `exe` (the new binary) and exits this one. If it can't be started, this copy
 /// keeps running and reports why, instead of quitting with nothing to take its place.
 fn restart_into(exe: &std::path::Path) -> Result<(), String> {

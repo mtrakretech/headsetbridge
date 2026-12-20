@@ -6,6 +6,7 @@ mod alerts;
 mod app;
 #[cfg_attr(windows, path = "win/autostart.rs")]
 mod autostart;
+mod backup;
 #[cfg(not(windows))]
 mod chrome;
 mod clipboard;
