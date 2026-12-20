@@ -231,6 +231,11 @@ object CoreBridge {
                 }
             }
         }
+        // Keep home-screen widgets current.
+        scope.launch {
+            combine(_state, _streaming, _pcName) { a, b, c -> Triple(a, b, c) }
+                .collect { runCatching { app.headsetbridge.capture.StreamWidget.refresh(appContext) } }
+        }
         if (settings.autoConnect.value) {
             store.load()?.takeIf { it.fingerprintHex != null }?.let { connectSaved() }
         }
