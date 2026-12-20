@@ -30,7 +30,13 @@ pub struct PwPlayer {
 
 impl PwPlayer {
     /// The names are kept for the Linux API; Windows shows the app's name in the mixer.
-    pub fn new(_stream_name: &str, node_name: &str, cfg: &AudioConfig, _role: &str) -> Result<Self, String> {
+    pub fn new(stream_name: &str, node_name: &str, cfg: &AudioConfig, role: &str) -> Result<Self, String> {
+        Self::new_on(stream_name, node_name, cfg, role, "")
+    }
+
+    /// Like `new`, on the output device named `target` (empty = the default device).
+    pub fn new_on(_stream_name: &str, node_name: &str, cfg: &AudioConfig, _role: &str, target: &str) -> Result<Self, String> {
+        let target = target.to_string();
         let channels = cfg.channels as usize;
         let rate = cfg.sample_rate;
         let capacity = rate as usize * channels * RING_MS / 1000;
@@ -42,7 +48,7 @@ impl PwPlayer {
         // cpal streams aren't Send on Windows: own the stream on its own thread.
         let thread = std::thread::Builder::new()
             .name(format!("out-{node_name}"))
-            .spawn(move || run_output(rate, channels, consumer, vol, q, ready_tx))
+            .spawn(move || run_output(rate, channels, consumer, vol, q, ready_tx, target))
             .map_err(|e| e.to_string())?;
         ready_rx.recv().map_err(|e| e.to_string())??;
         Ok(Self { producer: Some(producer), capacity, channels, rate, volume, quit, thread: Some(thread) })
@@ -84,8 +90,22 @@ impl Drop for PwPlayer {
     }
 }
 
-fn default_name(host: &cpal::Host) -> Option<String> {
-    host.default_output_device().and_then(|d| d.name().ok())
+/// The device named `target` if it is plugged in, else the default one.
+fn pick(host: &cpal::Host, target: &str) -> Option<cpal::Device> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    if !target.is_empty()
+        && let Ok(mut devs) = host.output_devices()
+        && let Some(d) = devs.find(|d| d.name().ok().as_deref() == Some(target))
+    {
+        return Some(d);
+    }
+    host.default_output_device()
+}
+
+/// Output devices to choose from: (name, name).
+pub fn outputs() -> Vec<(String, String)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host().output_devices().map(|ds| ds.filter_map(|d| d.name().ok()).map(|n| (n.clone(), n)).collect()).unwrap_or_default()
 }
 
 /// Owns the output stream: opens it on the default device, then reopens it whenever the
@@ -97,6 +117,7 @@ fn run_output(
     volume: Arc<AtomicU32>,
     quit: Arc<AtomicBool>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
+    target: String,
 ) {
     let host = cpal::default_host();
     let consumer = Arc::new(Mutex::new(consumer));
@@ -110,11 +131,12 @@ fn run_output(
         if due {
             last_check = Instant::now();
         }
-        let moved = due && stream.is_some() && default_name(&host) != device;
+        let current = || pick(&host, &target).and_then(|d| cpal::traits::DeviceTrait::name(&d).ok());
+        let moved = due && stream.is_some() && current() != device;
         if stream.is_none() || moved || broken.swap(false, Ordering::Relaxed) {
             drop(stream.take());
-            device = default_name(&host);
-            match open_stream(&host, rate, channels, consumer.clone(), volume.clone(), broken.clone()) {
+            device = current();
+            match open_stream(&host, &target, rate, channels, consumer.clone(), volume.clone(), broken.clone()) {
                 Ok(s) => {
                     stream = Some(s);
                     if let Some(r) = ready.take() {
@@ -140,13 +162,14 @@ fn run_output(
 
 fn open_stream(
     host: &cpal::Host,
+    target: &str,
     rate: u32,
     channels: usize,
     consumer: Arc<Mutex<rtrb::Consumer<i16>>>,
     volume: Arc<AtomicU32>,
     broken: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
-    let dev = host.default_output_device().ok_or("no audio output device (plug in speakers or headphones)")?;
+    let dev = pick(host, target).ok_or("no audio output device (plug in speakers or headphones)")?;
     let def = dev.default_output_config().map_err(|e| format!("audio output device: {e}"))?;
     let config: cpal::StreamConfig = def.config();
     let err = move |e: cpal::StreamError| {

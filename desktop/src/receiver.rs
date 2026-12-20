@@ -71,6 +71,8 @@ pub struct PhoneView {
     pub features: u32,
     /// "Find my phone" is ringing.
     pub finding: bool,
+    /// The low-battery warning was shown for the current drop.
+    pub battery_warned: bool,
 }
 
 impl PhoneView {
@@ -91,6 +93,7 @@ impl PhoneView {
             pause_pc: true,
             features: 0,
             finding: false,
+            battery_warned: false,
         }
     }
 
@@ -174,6 +177,8 @@ pub enum HubCmd {
 struct PipelineHandle {
     conn: u64,
     volume: Arc<AtomicU32>,
+    /// Equalizer, normalizer and output device; the pipeline picks up changes as it plays.
+    sound: Arc<Mutex<crate::dsp::SoundSettings>>,
     markers: std::sync::mpsc::Sender<u64>,
     stop: Arc<AtomicBool>,
 }
@@ -314,7 +319,8 @@ async fn run(
                         let hex = fp.to_hex();
                         let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
                         let muted = settings.muted_phones.contains(&hex);
-                        let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, effective(volume, muted), state.clone(), repaint.clone());
+                        let sound = settings.sound_per_phone.get(&hex).cloned().unwrap_or_default();
+                        let mut handle = spawn_pipeline(fp, name.clone(), config, settings.latency_mode, audio, effective(volume, muted), sound, state.clone(), repaint.clone());
                         handle.conn = conn;
                         pipelines.insert(fp, handle);
                         {
@@ -475,8 +481,21 @@ async fn run(
                         }
                     }
                     ReceiverEvent::Battery { fp, percent, charging } => {
-                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                        let mut st = state.lock().unwrap();
+                        if let Some(v) = st.phones.get_mut(&fp) {
                             v.battery = Some((percent, charging));
+                            let (warn, armed) = low_battery(settings.low_battery_warn, percent, charging, v.battery_warned);
+                            v.battery_warned = armed;
+                            if warn {
+                                let name = v.name.clone();
+                                drop(st);
+                                alerts.send(Alert::Show {
+                                    key: format!("{}:battery", fp.to_hex()),
+                                    title: format!("{name} battery low · {percent}%"),
+                                    body: "Plug the phone in to keep streaming.".into(),
+                                    urgent: false,
+                                });
+                            }
                         }
                     }
                     ReceiverEvent::MediaCommand { cmd, .. } => {
@@ -556,6 +575,10 @@ async fn run(
                         let pause_phone_changed = new.pause_phone_when_pc_plays != settings.pause_phone_when_pc_plays;
                         let renamed = pc_name_for(&new) != pc_name_for(&settings);
                         settings = new;
+                        for (fp, p) in &pipelines {
+                            let want = settings.sound_per_phone.get(&fp.to_hex()).cloned().unwrap_or_default();
+                            *p.sound.lock().unwrap() = want;
+                        }
                         if renamed {
                             // Re-announce under the new name so phones' PC lists update.
                             let name = pc_name_for(&settings);
@@ -826,6 +849,34 @@ fn still_online_after(online: &mut HashMap<Fingerprint, std::collections::HashSe
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Low-battery rule: (show a warning now, warned state to keep). Warns once per drop to
+/// `limit`; charging or climbing 5 % above the limit re-arms it. `limit` 0 = off.
+fn low_battery(limit: u8, percent: u8, charging: bool, warned: bool) -> (bool, bool) {
+    if limit == 0 || charging || percent > limit.saturating_add(5) {
+        return (false, false);
+    }
+    if percent <= limit && !warned {
+        return (true, true);
+    }
+    (false, warned)
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::low_battery;
+
+    #[test]
+    fn warns_once_per_drop_and_rearms() {
+        assert_eq!(low_battery(15, 40, false, false), (false, false));
+        assert_eq!(low_battery(15, 15, false, false), (true, true));
+        assert_eq!(low_battery(15, 12, false, true), (false, true), "no repeat while still low");
+        assert_eq!(low_battery(15, 12, true, true), (false, false), "charging re-arms");
+        assert_eq!(low_battery(15, 14, false, false), (true, true));
+        assert_eq!(low_battery(0, 5, false, false), (false, false), "off");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_pipeline(
     fp: Fingerprint,
     name: String,
@@ -833,22 +884,27 @@ fn spawn_pipeline(
     mode: LatencyMode,
     mut audio: mpsc::Receiver<(AudioPacket, u64)>,
     volume: f32,
+    sound: crate::dsp::SoundSettings,
     state: Arc<Mutex<HubState>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
 ) -> PipelineHandle {
     let vol = Arc::new(AtomicU32::new(volume.to_bits()));
     let stop = Arc::new(AtomicBool::new(false));
     let (marker_tx, marker_rx) = std::sync::mpsc::channel::<u64>();
-    let handle = PipelineHandle { conn: 0, volume: vol.clone(), markers: marker_tx, stop: stop.clone() };
+    let sound = Arc::new(Mutex::new(sound));
+    let handle = PipelineHandle { conn: 0, volume: vol.clone(), sound: sound.clone(), markers: marker_tx, stop: stop.clone() };
     std::thread::Builder::new()
         .name(format!("phone-{}", &fp.to_hex()[..8]))
         .spawn(move || {
             let stream_name = format!("Phone audio — {name}");
             let node_name = format!("headsetbridge.{}", &fp.to_hex()[..8]);
-            let mut player = match PwPlayer::new(&stream_name, &node_name, &cfg, "Music") {
+            let first = sound.lock().unwrap().clone();
+            let mut output = first.output.clone();
+            let mut player = match PwPlayer::new_on(&stream_name, &node_name, &cfg, "Music", &output) {
                 Ok(p) => p,
                 Err(e) => return eprintln!("PipeWire: {e}"),
             };
+            let mut dsp = crate::dsp::Processor::new(cfg.sample_rate, cfg.channels as usize, first);
             let (min_t, max_t) = jitter_bounds(mode);
             let mut jb = JitterBuffer::new(cfg.frame_ms, min_t, max_t);
             let mut dec = match OpusDecoder::new(&cfg) {
@@ -885,6 +941,17 @@ fn spawn_pipeline(
                 if let Ok(m) = marker_rx.try_recv() {
                     pending_marker = Some(m);
                 }
+                if let Ok(want) = sound.try_lock().map(|s| s.clone()) {
+                    if want.output != output {
+                        // Another output device: reopen the stream there.
+                        match PwPlayer::new_on(&stream_name, &node_name, &cfg, "Music", &want.output) {
+                            Ok(p) => player = p,
+                            Err(e) => eprintln!("output {}: {e}", want.output),
+                        }
+                        output = want.output.clone();
+                    }
+                    dsp.set(want);
+                }
                 player.set_volume(f32::from_bits(vol.load(Ordering::Relaxed)));
 
                 while player.fill_ms() < RING_TARGET_MS {
@@ -916,7 +983,8 @@ fn spawn_pipeline(
                         pending_marker = None;
                         repaint();
                     }
-                    let out = drift.process(&pcm, *avg, jb.target_ms() as f32);
+                    let mut out = drift.process(&pcm, *avg, jb.target_ms() as f32);
+                    dsp.process(&mut out);
                     let gain = f32::from_bits(vol.load(Ordering::Relaxed));
                     let p = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0 * gain;
                     peak = peak.max(p.min(1.0));

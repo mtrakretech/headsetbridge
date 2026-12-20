@@ -53,6 +53,8 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     /// Alerts page shows History instead of new alerts.
     alerts_history: bool,
+    /// Output devices for "Play on", refreshed now and then.
+    outputs: Vec<(String, String)>,
     history_query: String,
     /// Reply being typed, per phone notification.
     replies: HashMap<(Fingerprint, String), String>,
@@ -258,6 +260,7 @@ impl App {
             name_edit: None,
             logo: None,
             alerts_history: false,
+            outputs: crate::player::outputs(),
             history_query: String::new(),
             replies: HashMap::new(),
             geom_saved: None,
@@ -1052,7 +1055,95 @@ impl App {
                     });
                 }
             });
+            self.sound_panel(ui, fp);
         });
+    }
+
+    /// Per-phone equalizer, normalizer and output device.
+    fn sound_panel(&mut self, ui: &mut egui::Ui, fp: Fingerprint) {
+        let hex = fp.to_hex();
+        let mut settings = self.hub.state.lock().unwrap().settings.clone();
+        let before = settings.sound_per_phone.get(&hex).cloned().unwrap_or_default();
+        let mut s = before.clone();
+        let summary = {
+            let mut parts = Vec::new();
+            if s.eq_on {
+                parts.push(format!("EQ {}", s.preset));
+            }
+            if s.normalize {
+                parts.push("normalizer".into());
+            }
+            if !s.output.is_empty() {
+                parts.push(self.outputs.iter().find(|o| o.0 == s.output).map(|o| o.1.clone()).unwrap_or_else(|| s.output.clone()));
+            }
+            if parts.is_empty() { "Sound: default".to_string() } else { format!("Sound: {}", parts.join(" · ")) }
+        };
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(RichText::new(summary).color(muted())).id_salt(("sound", &hex)).default_open(before.eq_on || before.normalize).show(
+            ui,
+            |ui| {
+                toggle_row(ui, &mut s.eq_on, "Equalizer", "Shape the phone's sound: more bass, clearer voices…");
+                if s.eq_on {
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, gains) in crate::dsp::PRESETS {
+                            let sel = s.preset == name;
+                            let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel {
+                                accent()
+                            } else {
+                                surface_hi()
+                            });
+                            if ui.add(b).clicked() {
+                                s.preset = name.into();
+                                s.gains = gains;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        for (i, f) in crate::dsp::BANDS.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().slider_width = 110.0;
+                                let r = ui.add(
+                                    egui::Slider::new(&mut s.gains[i], -crate::dsp::MAX_DB..=crate::dsp::MAX_DB)
+                                        .vertical()
+                                        .step_by(0.5)
+                                        .show_value(false)
+                                        .trailing_fill(true),
+                                );
+                                if r.changed() {
+                                    s.preset = "Custom".into();
+                                }
+                                let label = if *f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") };
+                                ui.label(RichText::new(label).small().color(muted()));
+                                ui.label(RichText::new(format!("{:+.0}", s.gains[i])).small());
+                            });
+                        }
+                    });
+                }
+                toggle_row(ui, &mut s.normalize, "Volume normalizer", "Evens out quiet and loud apps and videos, so you don't keep adjusting.");
+                ui.horizontal(|ui| {
+                    ui.label("Play on");
+                    let current = if s.output.is_empty() {
+                        "System default".to_string()
+                    } else {
+                        self.outputs.iter().find(|o| o.0 == s.output).map(|o| o.1.clone()).unwrap_or_else(|| s.output.clone())
+                    };
+                    egui::ComboBox::from_id_salt(("out", &hex)).selected_text(current).width(280.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.output, String::new(), "System default");
+                        for (name, desc) in &self.outputs {
+                            ui.selectable_value(&mut s.output, name.clone(), desc);
+                        }
+                    });
+                    if ui.small_button("Refresh").clicked() {
+                        self.outputs = crate::player::outputs();
+                    }
+                });
+            },
+        );
+        if s != before {
+            settings.sound_per_phone.insert(hex, s);
+            self.send(HubCmd::Settings(settings));
+        }
     }
 
     /// The phone's media player, with previous / play-pause / next.
@@ -1258,6 +1349,16 @@ impl App {
             toggle_row(ui, &mut s.notify_sound, "Chime in the headset", "A soft two-note chime for each new notification.");
             toggle_row(ui, &mut s.ring_on_calls, "Ring in the headset for calls", "Rings until you answer or decline on the phone (at most 45 s).");
             percent_slider(ui, &mut s.alert_volume, 0.0..=1.0, "Alert loudness", "How loud the chime and the call ring are in the headset.");
+            let mut lb = s.low_battery_warn as f32;
+            if percentless_slider(
+                ui,
+                &mut lb,
+                0.0..=50.0,
+                "Warn when a phone's battery is at",
+                &if s.low_battery_warn == 0 { "off".to_string() } else { format!("{}%", s.low_battery_warn) },
+            ) {
+                s.low_battery_warn = (lb / 5.0).round() as u8 * 5;
+            }
             toggle_row(ui, &mut s.notify_persistent, "Keep notifications on screen", "They stay until you close them, instead of fading after a few seconds.");
             toggle_row(ui, &mut s.quiet_hours, "Quiet hours", "No popups or chimes during these hours. Alerts still collect in the list.");
             if s.quiet_hours {

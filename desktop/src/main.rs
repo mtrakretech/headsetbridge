@@ -10,6 +10,7 @@ mod autostart;
 mod chrome;
 mod discovery;
 mod drift;
+mod dsp;
 mod icons;
 mod media;
 mod nic;

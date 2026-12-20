@@ -27,6 +27,12 @@ impl PwPlayer {
     /// `stream_name` is what users see in the volume mixer; `node_name` must be unique.
     /// `role` is the PipeWire media role ("Music", "Notification"…).
     pub fn new(stream_name: &str, node_name: &str, cfg: &AudioConfig, role: &str) -> Result<Self, String> {
+        Self::new_on(stream_name, node_name, cfg, role, "")
+    }
+
+    /// Like `new`, played on output `target` (a sink's node name; empty = the default output).
+    pub fn new_on(stream_name: &str, node_name: &str, cfg: &AudioConfig, role: &str, target: &str) -> Result<Self, String> {
+        let target = target.to_string();
         let channels = cfg.channels as usize;
         let rate = cfg.sample_rate;
         let capacity = rate as usize * channels * RING_MS / 1000;
@@ -39,7 +45,7 @@ impl PwPlayer {
         let thread = std::thread::Builder::new()
             .name(format!("pw-{node_name}"))
             .spawn(move || {
-                if let Err(e) = run_loop(&stream_name, &node_name, &role, rate, channels, consumer, vol, quit_rx, &ready_tx) {
+                if let Err(e) = run_loop(&stream_name, &node_name, &role, &target, rate, channels, consumer, vol, quit_rx, &ready_tx) {
                     let _ = ready_tx.send(Err(e));
                 }
             })
@@ -75,6 +81,47 @@ impl PwPlayer {
     }
 }
 
+/// Output devices to choose from: (node name, description). Empty if PipeWire's pulse
+/// layer (pactl) isn't there; the default output is always available besides these.
+pub fn outputs() -> Vec<(String, String)> {
+    // pw-dump ships with PipeWire itself; pactl only with the pulse tools.
+    if let Ok(out) = std::process::Command::new("pw-dump").output() {
+        let list = parse_pw_dump(&String::from_utf8_lossy(&out.stdout));
+        if !list.is_empty() {
+            return list;
+        }
+    }
+    let Ok(out) = std::process::Command::new("pactl").args(["--format=json", "list", "sinks"]).output() else { return Vec::new() };
+    parse_sinks(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Audio sinks in `pw-dump` output: (node.name, node.description).
+pub fn parse_pw_dump(json: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Array(v)) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    v.iter()
+        .filter_map(|o| {
+            let p = &o["info"]["props"];
+            if p["media.class"] != "Audio/Sink" {
+                return None;
+            }
+            let name = p["node.name"].as_str()?.to_string();
+            let desc = p["node.description"].as_str().unwrap_or(&name).to_string();
+            (!name.starts_with("headsetbridge")).then_some((name, desc))
+        })
+        .collect()
+}
+
+pub fn parse_sinks(json: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Array(v)) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    v.iter()
+        .filter_map(|s| {
+            let name = s["name"].as_str()?.to_string();
+            let desc = s["description"].as_str().unwrap_or(&name).to_string();
+            (!name.starts_with("headsetbridge")).then_some((name, desc))
+        })
+        .collect()
+}
+
 impl Drop for PwPlayer {
     fn drop(&mut self) {
         let _ = self.quit.send(());
@@ -89,6 +136,7 @@ fn run_loop(
     stream_name: &str,
     node_name: &str,
     role: &str,
+    target: &str,
     rate: u32,
     channels: usize,
     mut consumer: rtrb::Consumer<i16>,
@@ -104,10 +152,7 @@ fn run_loop(
     let _quit = quit_rx.attach(mainloop.loop_(), move |_| ml.quit());
 
     let latency = format!("{QUANTUM}/{rate}");
-    let stream = pw::stream::StreamBox::new(
-        &core,
-        stream_name,
-        properties! {
+    let mut props = properties! {
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_ROLE => role,
             *pw::keys::MEDIA_CATEGORY => "Playback",
@@ -117,9 +162,11 @@ fn run_loop(
             *pw::keys::NODE_DESCRIPTION => stream_name,
             *pw::keys::NODE_LATENCY => latency.as_str(),
             *pw::keys::AUDIO_CHANNELS => channels.to_string().as_str(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    };
+    if !target.is_empty() {
+        props.insert("target.object", target);
+    }
+    let stream = pw::stream::StreamBox::new(&core, stream_name, props).map_err(|e| e.to_string())?;
 
     let stride = channels * std::mem::size_of::<i16>();
     // Volume above 100% goes through a limiter so a boost gets louder without crackling.
@@ -185,4 +232,23 @@ fn run_loop(
     let _ = ready.send(Ok(()));
     mainloop.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sinks_are_listed_without_our_own() {
+        let j = r#"[{"name":"alsa_output.usb-headset","description":"USB Headset"},{"name":"headsetbridge.pc-capture","description":"x"},{"name":"bluez_output.AA","description":"Buds"}]"#;
+        let s = super::parse_sinks(j);
+        assert_eq!(s, vec![("alsa_output.usb-headset".to_string(), "USB Headset".to_string()), ("bluez_output.AA".to_string(), "Buds".to_string())]);
+        assert!(super::parse_sinks("not json").is_empty());
+    }
+
+    #[test]
+    fn pw_dump_sinks_only() {
+        let j = r#"[{"info":{"props":{"media.class":"Audio/Sink","node.name":"alsa_output.usb","node.description":"Headset"}}},
+                    {"info":{"props":{"media.class":"Audio/Source","node.name":"mic"}}},
+                    {"type":"PipeWire:Interface:Module","info":{}}]"#;
+        assert_eq!(super::parse_pw_dump(j), vec![("alsa_output.usb".to_string(), "Headset".to_string())]);
+    }
 }

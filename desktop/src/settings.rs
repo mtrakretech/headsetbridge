@@ -73,6 +73,10 @@ pub struct Settings {
     pub blocked_apps: Vec<String>,
     /// Days of notification history to keep (0 = keep none).
     pub history_days: u32,
+    /// Equalizer, normalizer and output device per phone (fingerprint hex).
+    pub sound_per_phone: HashMap<String, crate::dsp::SoundSettings>,
+    /// Warn on the PC when a phone's battery drops to this percent (0 = off).
+    pub low_battery_warn: u8,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -120,6 +124,8 @@ impl Default for Settings {
             quiet_allow_calls: true,
             blocked_apps: Vec::new(),
             history_days: 7,
+            sound_per_phone: HashMap::new(),
+            low_battery_warn: 15,
         }
     }
 }
