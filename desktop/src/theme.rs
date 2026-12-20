@@ -299,7 +299,8 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// The app icon: the headset glyph on the accent gradient (assets/app-icon.svg).
+/// The app icon: the headset glyph itself in the accent gradient, on a transparent background
+/// (assets/app-icon.svg; assets/app-icon.png is the same at 1024 px).
 pub const APP_ICON_SVG: &str = include_str!("../assets/app-icon.svg");
 
 /// Rasterises an SVG to straight (non-premultiplied) RGBA, `size` pixels square.
@@ -354,8 +355,20 @@ mod tests {
     fn app_icon_renders_opaque_in_the_middle() {
         let px = icon_rgba(64);
         assert_eq!(px.len(), 64 * 64 * 4);
-        assert!(px[(32 * 64 + 32) * 4 + 3] == 255, "centre is solid");
-        assert!(px[3] == 0, "rounded corner is transparent");
+        assert!(px[3] == 0, "no background: corners are transparent");
+        assert!(px.chunks(4).any(|p| p[3] == 255), "the glyph is drawn");
+    }
+
+    /// Dev helper: `cargo test -p hb-desktop write_icon_png -- --ignored` rewrites assets/app-icon.png.
+    #[test]
+    #[ignore]
+    fn write_icon_png() {
+        let px = icon_rgba(1024);
+        let file = std::fs::File::create(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/app-icon.png")).unwrap();
+        let mut enc = png::Encoder::new(file, 1024, 1024);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
     }
 
     /// Dev helper: `cargo test -p hb-desktop write_store_icons -- --ignored` rewrites the PNGs.
