@@ -150,6 +150,8 @@ pub struct HubState {
     pub sms: Vec<SmsOut>,
     /// Why the global shortcuts don't work, if they don't.
     pub hotkeys_error: Option<String>,
+    /// The system's dark mode, checked every few seconds (None: no preference).
+    pub system_dark: Option<bool>,
 }
 
 // Commands are rare (user clicks), so the large Settings variant costs nothing that matters.

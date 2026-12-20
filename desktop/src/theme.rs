@@ -401,3 +401,96 @@ mod tests {
         assert_eq!(readable_on([20, 30, 120, 255]), Color32::WHITE);
     }
 }
+
+/// Whether the system is in dark mode; `None` when it has no preference or can't be asked.
+pub fn system_dark() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let conn = zbus::blocking::Connection::session().ok()?;
+        let m = conn
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Settings"),
+                "ReadOne",
+                &("org.freedesktop.appearance", "color-scheme"),
+            )
+            .ok()?;
+        let v: zbus::zvariant::OwnedValue = m.body().deserialize().ok()?;
+        // 1 = prefer dark, 2 = prefer light, 0 = no preference.
+        match u32::try_from(v).ok()? {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let key =
+            winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").ok()?;
+        let light: u32 = key.get_value("AppsUseLightTheme").ok()?;
+        Some(light == 0)
+    }
+}
+
+/// A theme by name: built-in first, then the user's own.
+pub fn find(name: &str, mine: &[Look]) -> Option<Look> {
+    preset(name).or_else(|| mine.iter().find(|l| l.preset == name).cloned())
+}
+
+/// The look to show: the light or dark choice when following the system, else `look`.
+pub fn effective(s: &crate::settings::Settings, system_dark: Option<bool>) -> Look {
+    match (s.follow_system, system_dark) {
+        (true, Some(dark)) => find(if dark { &s.dark_theme } else { &s.light_theme }, &s.custom_themes).unwrap_or_else(|| s.look.clone()),
+        _ => s.look.clone(),
+    }
+}
+
+/// A theme file's contents.
+pub fn export_json(l: &Look) -> String {
+    serde_json::to_string_pretty(l).unwrap_or_default()
+}
+
+/// Reads a theme file; the name is kept unless it clashes with a built-in or one of `mine`.
+pub fn import_json(text: &str, mine: &[Look]) -> Result<Look, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a theme file ({e})"))?;
+    // Missing fields fall back to defaults, so make sure this really is a theme.
+    if ["accent", "background", "surface", "text"].iter().any(|k| v.get(k).is_none()) {
+        return Err("not a theme file (no colors in it)".into());
+    }
+    let mut l: Look = serde_json::from_value(v).map_err(|e| format!("not a theme file ({e})"))?;
+    l.radius = l.radius.min(24);
+    let base = if l.preset.trim().is_empty() { "Imported".to_string() } else { l.preset.trim().chars().take(40).collect() };
+    let taken = |n: &str| PRESETS.iter().any(|p| p.0.eq_ignore_ascii_case(n)) || mine.iter().any(|m| m.preset == n);
+    l.preset = if taken(&base) { (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap() } else { base };
+    Ok(l)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn export_then_import_keeps_colors_and_avoids_clashes() {
+        let mut mine = vec![];
+        let mut l = preset("Ocean").unwrap();
+        l.preset = "Mine".into();
+        let back = import_json(&export_json(&l), &mine).unwrap();
+        assert_eq!(back, l);
+        mine.push(back);
+        assert_eq!(import_json(&export_json(&l), &mine).unwrap().preset, "Mine 2");
+        let builtin = preset("Midnight").unwrap();
+        assert_eq!(import_json(&export_json(&builtin), &[]).unwrap().preset, "Midnight 2");
+        assert!(import_json("{}", &[]).is_err());
+    }
+
+    #[test]
+    fn follows_the_system() {
+        let mut s = crate::settings::Settings { look: preset("Ember").unwrap(), ..Default::default() };
+        assert_eq!(effective(&s, Some(true)).preset, "Ember", "off: the chosen look");
+        s.follow_system = true;
+        assert_eq!(effective(&s, Some(true)).preset, s.dark_theme);
+        assert_eq!(effective(&s, Some(false)).preset, s.light_theme);
+        assert_eq!(effective(&s, None).preset, "Ember", "no preference: the chosen look");
+    }
+}

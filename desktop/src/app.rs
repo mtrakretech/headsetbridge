@@ -397,8 +397,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_dropped_files(&ctx);
-        let mut settings = self.hub.state.lock().unwrap().settings.clone();
-        theme::set_look(&ctx, &settings.look);
+        let (mut settings, dark) = {
+            let st = self.hub.state.lock().unwrap();
+            (st.settings.clone(), st.system_dark)
+        };
+        theme::set_look(&ctx, &theme::effective(&settings, dark));
+        if settings.follow_system {
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
         self.window_chores(&ctx, &mut settings);
         if ctx.input(|i| i.viewport().close_requested())
             && crate::window::close_action(settings.close_to_tray, self.tray_ok.load(Ordering::Relaxed), self.window.quitting.load(Ordering::Relaxed))
@@ -1423,6 +1429,23 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         });
 
+        section(ui, "Light and dark", |ui| {
+            toggle_row(ui, &mut s.follow_system, "Follow the system", "Use one theme while your desktop is light and another while it is dark.");
+            if s.follow_system {
+                let names: Vec<String> = theme::PRESETS.iter().map(|p| p.0.to_string()).chain(s.custom_themes.iter().map(|l| l.preset.clone())).collect();
+                for (label, slot) in [("Light", &mut s.light_theme), ("Dark", &mut s.dark_theme)] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([60.0, 20.0], egui::Label::new(label));
+                        egui::ComboBox::from_id_salt(("follow", label)).selected_text(slot.as_str()).show_ui(ui, |ui| {
+                            for n in &names {
+                                ui.selectable_value(slot, n.clone(), n);
+                            }
+                        });
+                    });
+                }
+                ui.label(RichText::new("Edits below change the theme in use only while this is off.").small().color(muted()));
+            }
+        });
         section(ui, "Colors and shape", |ui| look_editor(ui, &mut s.look, &mut s.custom_themes));
         if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
@@ -1932,6 +1955,60 @@ fn my_themes(ui: &mut egui::Ui, look: &mut theme::Look, mine: &mut Vec<theme::Lo
         }
     });
     ui.data_mut(|d| d.insert_temp(id, name));
+    theme_files(ui, look, mine);
+}
+
+/// Theme files read on another thread (contents or the read error), waiting for the UI.
+type ImportInbox = std::sync::Arc<std::sync::Mutex<Vec<Result<String, String>>>>;
+
+/// Export the current theme to a file, or import theme files (to share them).
+fn theme_files(ui: &mut egui::Ui, look: &theme::Look, mine: &mut Vec<theme::Look>) {
+    let msg_id = egui::Id::unique("theme-file-msg");
+    // Imports finish on another thread; they land here.
+    let inbox_id = egui::Id::unique("theme-imports");
+    let inbox: Option<ImportInbox> = ui.data(|d| d.get_temp(inbox_id));
+    let inbox = inbox.unwrap_or_else(|| {
+        let a = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        ui.data_mut(|d| d.insert_temp(inbox_id, a.clone()));
+        a
+    });
+    for r in std::mem::take(&mut *inbox.lock().unwrap()) {
+        let msg = match r.and_then(|text| theme::import_json(&text, mine)) {
+            Ok(l) => {
+                let m = format!("Imported \"{}\"", l.preset);
+                mine.push(l);
+                m
+            }
+            Err(e) => e,
+        };
+        ui.data_mut(|d| d.insert_temp(msg_id, msg));
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Export this theme…").on_hover_text("Saves it as a file in Downloads to share or back up").clicked() {
+            // Downloads itself, not the HeadsetBridge folder inside it.
+            let inbox = crate::transfer::inbox_dir();
+            let dir = inbox.parent().unwrap_or(&inbox);
+            let name = format!("HeadsetBridge theme - {}.json", hb_core::files::safe_name(&look.preset));
+            let path = hb_core::files::free_path(dir, &name);
+            let msg = match std::fs::write(&path, theme::export_json(look)) {
+                Ok(()) => format!("Saved {}", path.display()),
+                Err(e) => format!("Couldn't save: {e}"),
+            };
+            ui.data_mut(|d| d.insert_temp(msg_id, msg));
+        }
+        if ui.button("Import…").on_hover_text("Adds theme files to My themes").clicked() {
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                for p in crate::pick::files("Import HeadsetBridge themes").unwrap_or_default() {
+                    inbox.lock().unwrap().push(std::fs::read_to_string(&p).map_err(|e| e.to_string()));
+                }
+                ctx.request_repaint();
+            });
+        }
+    });
+    if let Some(m) = ui.data(|d| d.get_temp::<String>(msg_id)) {
+        ui.label(RichText::new(m).small().color(muted()));
+    }
 }
 
 /// A small preview of a theme: its background, a card, both accents and text.

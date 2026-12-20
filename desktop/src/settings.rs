@@ -85,6 +85,10 @@ pub struct Settings {
     pub accept_files: bool,
     /// System-wide Ctrl+Alt shortcuts for the phone (the desktop asks once).
     pub global_hotkeys: bool,
+    /// Switch between `light_theme` and `dark_theme` with the system's light/dark mode.
+    pub follow_system: bool,
+    pub light_theme: String,
+    pub dark_theme: String,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -138,6 +142,9 @@ impl Default for Settings {
             clipboard_sync: false,
             accept_files: true,
             global_hotkeys: false,
+            follow_system: false,
+            light_theme: "Paper".into(),
+            dark_theme: "Midnight".into(),
         }
     }
 }

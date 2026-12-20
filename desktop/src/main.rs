@@ -107,6 +107,20 @@ fn main() {
         let w = win.clone();
         hotkeys::spawn(hub.clone(), move || w.show());
     }
+    {
+        // Follow the system's light/dark mode (cheap: one small query every 3 s).
+        let st = hub.state.clone();
+        std::thread::Builder::new()
+            .name("dark-mode".into())
+            .spawn(move || {
+                loop {
+                    let d = theme::system_dark();
+                    st.lock().unwrap().system_dark = d;
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+            })
+            .expect("spawn dark-mode thread");
+    }
     if let Some(l) = instance {
         let w = win.clone();
         let h = hub.clone();
