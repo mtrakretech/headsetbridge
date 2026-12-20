@@ -139,8 +139,7 @@ mod tests {
     fn window_place_and_own_themes_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.json");
-        let mut s = Settings::default();
-        s.window = Some(WinGeom { w: 900.0, h: 640.0, x: Some(2000.0), y: Some(120.0), maximized: false });
+        let mut s = Settings { window: Some(WinGeom { w: 900.0, h: 640.0, x: Some(2000.0), y: Some(120.0), maximized: false }), ..Default::default() };
         let mut mine = crate::theme::preset("Ocean").unwrap();
         mine.preset = "My blue".into();
         s.custom_themes.push(mine.clone());
