@@ -3,7 +3,7 @@
 use super::{CLOSE_PAIRING_ENDED, CLOSE_PROTOCOL, CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
 use crate::audio::AudioConfig;
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
-use crate::proto::{AudioPacket, ControlMsg, MediaCmd, PROTOCOL_VERSION, read_frame, write_frame};
+use crate::proto::{AudioPacket, ControlMsg, FEATURES, MediaCmd, PROTOCOL_VERSION, read_control, read_frame_ext, write_frame, write_frame_ext};
 use crate::transport::{peer_fingerprint, server_config};
 use crate::trust::TrustStore;
 use bytes::Bytes;
@@ -40,10 +40,18 @@ pub enum ReceiverEvent {
         fp: Fingerprint,
     },
     /// A paired phone connected (whether or not it streams). `conn` matches `PhoneOffline`.
+    /// What can be done with a phone notification from the PC (reply).
+    NotifyActions {
+        fp: Fingerprint,
+        id: String,
+        can_reply: bool,
+    },
     PhoneOnline {
         fp: Fingerprint,
         conn: u64,
         name: String,
+        /// The phone app's feature level (`proto::FEATURES`; 0 = older app).
+        features: u32,
     },
     /// Connection `conn` of phone `fp` closed.
     PhoneOffline {
@@ -145,6 +153,8 @@ struct Inner {
 /// Ways to reach one live connection.
 struct Outlet {
     fp: Fingerprint,
+    /// The phone's feature level: messages it wouldn't understand are not sent.
+    features: u32,
     ctrl: mpsc::UnboundedSender<ControlMsg>,
     conn: quinn::Connection,
 }
@@ -211,14 +221,16 @@ impl ReceiverServer {
     /// Sends a control message to every connected phone.
     pub fn broadcast(&self, m: ControlMsg) {
         for o in self.inner.outbox.lock().unwrap().values() {
-            let _ = o.ctrl.send(m.clone());
+            if o.features >= m.needs() {
+                let _ = o.ctrl.send(m.clone());
+            }
         }
     }
 
     /// Sends a control message to every connection of one phone.
     pub fn send_to(&self, fp: Fingerprint, m: ControlMsg) {
         for o in self.inner.outbox.lock().unwrap().values() {
-            if o.fp == fp {
+            if o.fp == fp && o.features >= m.needs() {
                 let _ = o.ctrl.send(m.clone());
             }
         }
@@ -278,8 +290,8 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi()).await else {
         return close(&conn, CLOSE_PROTOCOL, b"no control stream");
     };
-    let name = match tokio::time::timeout(HELLO_TIMEOUT, read_frame::<_, ControlMsg>(&mut recv)).await {
-        Ok(Ok(ControlMsg::Hello { protocol, device_name, .. })) if protocol == PROTOCOL_VERSION => device_name,
+    let (name, features) = match tokio::time::timeout(HELLO_TIMEOUT, read_frame_ext::<_, ControlMsg>(&mut recv)).await {
+        Ok(Ok((ControlMsg::Hello { protocol, device_name, .. }, features))) if protocol == PROTOCOL_VERSION => (device_name, features),
         _ => return close(&conn, CLOSE_PROTOCOL, b"bad hello"),
     };
 
@@ -292,14 +304,14 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
         }
     }
     let welcome_name = inner.name.read().unwrap().clone();
-    if write_frame(&mut send, &ControlMsg::Welcome { device_name: welcome_name }).await.is_err() {
+    if write_frame_ext(&mut send, &ControlMsg::Welcome { device_name: welcome_name }, FEATURES).await.is_err() {
         return;
     }
 
     // Control reads run in their own task: `read_frame` is not cancel-safe inside select!.
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<ControlMsg>(16);
     tokio::spawn(async move {
-        while let Ok(m) = read_frame::<_, ControlMsg>(&mut recv).await {
+        while let Ok(m) = read_control(&mut recv).await {
             if ctrl_tx.send(m).await.is_err() {
                 break;
             }
@@ -310,8 +322,8 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
     let mut stream_id = 0u64;
     let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ControlMsg>();
-    inner.outbox.lock().unwrap().insert(conn_id, Outlet { fp, ctrl: out_tx, conn: conn.clone() });
-    let _ = inner.events.send(ReceiverEvent::PhoneOnline { fp, conn: conn_id, name: name.clone() }).await;
+    inner.outbox.lock().unwrap().insert(conn_id, Outlet { fp, features, ctrl: out_tx, conn: conn.clone() });
+    let _ = inner.events.send(ReceiverEvent::PhoneOnline { fp, conn: conn_id, name: name.clone(), features }).await;
     loop {
         tokio::select! {
             m = ctrl_rx.recv() => match m {
@@ -341,6 +353,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::Notify { id, app, title, text, call }) => {
                     let _ = inner.events.send(ReceiverEvent::Notify { fp, id, app, title, text, call }).await;
+                }
+                Some(ControlMsg::NotifyActions { id, can_reply }) => {
+                    let _ = inner.events.send(ReceiverEvent::NotifyActions { fp, id, can_reply }).await;
                 }
                 Some(ControlMsg::NotifyRemoved { id }) => {
                     let _ = inner.events.send(ReceiverEvent::NotifyRemoved { fp, id }).await;

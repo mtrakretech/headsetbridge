@@ -49,6 +49,7 @@ class CaptureService : Service() {
         private const val NOTIF_ID = 1
         private const val ACTION_STOP = "app.headsetbridge.STOP"
         private const val ACTION_TOGGLE_MUTE = "app.headsetbridge.TOGGLE_MUTE"
+        private const val ACTION_TOGGLE_PLAY = "app.headsetbridge.TOGGLE_PLAY"
         private const val EXTRA_RESULT = "projection"
         private const val SAMPLE_RATE = 48000
         private const val TAG = "HbCapture"
@@ -80,6 +81,10 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_TOGGLE_PLAY) {
+            CoreBridge.togglePhoneMedia()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_TOGGLE_MUTE) {
             CoreBridge.setRemoteMuted(!CoreBridge.settings.remoteMuted.value)
             return START_NOT_STICKY
@@ -109,6 +114,7 @@ class CaptureService : Service() {
             combine(
                 CoreBridge.shownState, CoreBridge.settings.remoteMuted, CoreBridge.pcName,
                 CoreBridge.settings.privacyMode, CoreBridge.settings.silenceAll, CoreBridge.pcStream,
+                CoreBridge.phonePlaying,
             ) { _ -> Unit }
                 .collect {
                     // Privacy options can be switched while streaming.
@@ -219,6 +225,8 @@ class CaptureService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val mute = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction(ACTION_TOGGLE_MUTE), PendingIntent.FLAG_IMMUTABLE)
+        val play = PendingIntent.getService(this, 3, Intent(this, CaptureService::class.java).setAction(ACTION_TOGGLE_PLAY), PendingIntent.FLAG_IMMUTABLE)
+        val playing = CoreBridge.phonePlaying.value
         val muted = CoreBridge.settings.remoteMuted.value
         val pc = CoreBridge.pcName.value ?: "your PC"
         val title = when (CoreBridge.shownState.value) {
@@ -243,6 +251,7 @@ class CaptureService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_TRANSPORT)
+            .addAction(Notification.Action.Builder(null, if (playing) "Pause" else "Play", play).build())
             .addAction(Notification.Action.Builder(null, if (muted) "Unmute" else "Mute", mute).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()

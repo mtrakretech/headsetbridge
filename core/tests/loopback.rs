@@ -422,9 +422,10 @@ async fn online_and_offline_events() {
     let s = pair(&mut pc, &phone).await;
     let online_conn = loop {
         match next_raw(&mut pc).await {
-            ReceiverEvent::PhoneOnline { fp, conn, name } => {
+            ReceiverEvent::PhoneOnline { fp, conn, name, features } => {
                 assert_eq!(fp, phone.fingerprint());
                 assert_eq!(name, "phone");
+                assert_eq!(features, hb_core::proto::FEATURES, "the phone says what it understands");
                 break conn;
             }
             _ => continue,
@@ -461,6 +462,43 @@ async fn progress_seek_and_pc_volume_both_ways() {
     match next_event(&mut pc).await {
         ReceiverEvent::SetPcVolume { level, .. } => assert_eq!(level, 1.0, "clamped to 0..=1"),
         e => panic!("unexpected {e:?}"),
+    }
+}
+
+/// Feature 1 over a real connection: the PC clears, answers and rings the phone; the phone
+/// marks a notification as answerable. The connection keeps working afterwards.
+#[tokio::test]
+async fn dismiss_reply_find_and_reply_flag_round_trip() {
+    use hb_core::proto::ControlMsg;
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let mut s = pair(&mut pc, &phone).await;
+    let mut inbox = s.take_inbox().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let fp = phone.fingerprint();
+    pc.server.send_to(fp, ControlMsg::DismissNotify { id: "k1".into() });
+    pc.server.send_to(fp, ControlMsg::ReplyNotify { id: "k2".into(), text: "on my way".into() });
+    pc.server.send_to(fp, ControlMsg::FindPhone { on: true });
+    pc.server.send_to(fp, ControlMsg::PcVolume { level: 0.5, muted: false });
+    let mut got = Vec::new();
+    for _ in 0..4 {
+        got.push(timeout(Duration::from_secs(3), inbox.recv()).await.unwrap().unwrap());
+    }
+    assert_eq!(
+        got,
+        vec![
+            ControlMsg::DismissNotify { id: "k1".into() },
+            ControlMsg::ReplyNotify { id: "k2".into(), text: "on my way".into() },
+            ControlMsg::FindPhone { on: true },
+            ControlMsg::PcVolume { level: 0.5, muted: false },
+        ]
+    );
+    s.send_control(ControlMsg::NotifyActions { id: "k2".into(), can_reply: true }).unwrap();
+    loop {
+        if let ReceiverEvent::NotifyActions { id, can_reply, .. } = next_event(&mut pc).await {
+            assert_eq!((id.as_str(), can_reply), ("k2", true));
+            break;
+        }
     }
 }
 

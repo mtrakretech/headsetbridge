@@ -51,6 +51,11 @@ pub struct App {
     name_edit: Option<String>,
     /// The sidebar logo (the app icon), made for this window.
     logo: Option<egui::TextureHandle>,
+    /// Alerts page shows History instead of new alerts.
+    alerts_history: bool,
+    history_query: String,
+    /// Reply being typed, per phone notification.
+    replies: HashMap<(Fingerprint, String), String>,
     /// Window geometry last saved, and when it last changed (saved once it settles).
     geom_saved: Option<crate::settings::WinGeom>,
     geom_changed: Option<(crate::settings::WinGeom, std::time::Instant)>,
@@ -231,6 +236,7 @@ impl App {
                     text: text.into(),
                     call: false,
                     at: std::time::Instant::now(),
+                    can_reply: i % 2 == 0,
                 });
             }
         }
@@ -251,6 +257,9 @@ impl App {
             later: None,
             name_edit: None,
             logo: None,
+            alerts_history: false,
+            history_query: String::new(),
+            replies: HashMap::new(),
             geom_saved: None,
             geom_changed: None,
         }
@@ -712,13 +721,27 @@ impl App {
     fn alerts_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Alerts").font(crate::text::semibold(26.0)));
+            ui.add_space(16.0);
+            for (h, name) in [(false, "New"), (true, "History")] {
+                let sel = self.alerts_history == h;
+                let b = egui::Button::new(RichText::new(name).color(if sel { on_accent() } else { text() })).fill(if sel { accent() } else { surface_hi() });
+                if ui.add(b).clicked() {
+                    self.alerts_history = h;
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !snap.notes.is_empty() && ui.button("Clear all").clicked() {
+                if !self.alerts_history && !snap.notes.is_empty() && ui.button("Clear all").on_hover_text("Clears them here and on the phones").clicked() {
                     self.send(HubCmd::ClearNotes);
+                }
+                if self.alerts_history && ui.button("Delete history").clicked() {
+                    self.send(HubCmd::ClearHistory);
                 }
             });
         });
-        ui.label(RichText::new("Notifications and calls from your phones. They leave this list when you read them on the phone.").color(muted()));
+        if self.alerts_history {
+            return self.history_list(ui);
+        }
+        ui.label(RichText::new("Notifications and calls from your phones. Clear one here and it's cleared on the phone too.").color(muted()));
         ui.add_space(14.0);
         if snap.notes.is_empty() {
             theme::card().show(ui, |ui| {
@@ -730,7 +753,9 @@ impl App {
                 });
             });
         }
+        let features: HashMap<Fingerprint, u32> = snap.phones.iter().map(|(fp, v)| (*fp, v.features)).collect();
         for n in &snap.notes {
+            let modern = features.get(&n.fp).is_some_and(|f| *f >= 1);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -743,23 +768,77 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&n.app).small().strong().color(col));
                             ui.label(RichText::new(format!("· {} · {}", n.phone, ago(n.at))).small().color(muted()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let tip = if modern { "Clear here and on the phone" } else { "Clear here (update the phone app to clear it there too)" };
+                                if !n.call && ui.small_button("Clear").on_hover_text(tip).clicked() {
+                                    self.send(HubCmd::DismissNote(n.fp, n.id.clone()));
+                                }
+                            });
                         });
-                        let body = |ui: &mut egui::Ui, t: &str, rich: RichText| {
-                            // Right-to-left text lines up on the right of the card.
-                            if crate::text::reads_rtl(t) {
-                                ui.with_layout(Layout::top_down(Align::Max), |ui| ui.label(rich));
-                            } else {
-                                ui.label(rich);
-                            }
-                        };
-                        body(ui, &n.title, RichText::new(&n.title).strong());
+                        note_body(ui, &n.title, RichText::new(&n.title).strong());
                         if !n.text.is_empty() {
-                            body(ui, &n.text, RichText::new(&n.text).color(theme::mix(muted(), text(), 0.5)));
+                            note_body(ui, &n.text, RichText::new(&n.text).color(theme::mix(muted(), text(), 0.5)));
+                        }
+                        if n.can_reply && modern {
+                            let key = (n.fp, n.id.clone());
+                            let draft = self.replies.entry(key.clone()).or_default();
+                            let mut send = false;
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let r = ui.add(egui::TextEdit::singleline(draft).hint_text("Reply…").desired_width((ui.available_width() - 70.0).max(120.0)));
+                                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    send = true;
+                                }
+                                if ui.add_enabled(!draft.trim().is_empty(), egui::Button::new("Send")).clicked() {
+                                    send = true;
+                                }
+                            });
+                            if send && !draft.trim().is_empty() {
+                                let text = std::mem::take(draft);
+                                self.send(HubCmd::ReplyNote(key.0, key.1, text));
+                            }
                         }
                     });
                 });
             });
             ui.add_space(8.0);
+        }
+    }
+
+    /// Saved notifications with a search box.
+    fn history_list(&mut self, ui: &mut egui::Ui) {
+        let days = self.hub.state.lock().unwrap().settings.history_days;
+        ui.label(
+            RichText::new(if days == 0 {
+                "History is off (Settings → Notifications).".to_string()
+            } else {
+                format!("The last {days} days of notifications, on this PC only.")
+            })
+            .color(muted()),
+        );
+        ui.add_space(8.0);
+        ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("Search apps, names and messages").desired_width(f32::INFINITY));
+        ui.add_space(10.0);
+        let items: Vec<crate::notes::Past> = self.hub.state.lock().unwrap().history.search(&self.history_query).into_iter().take(300).cloned().collect();
+        if items.is_empty() {
+            ui.label(RichText::new("Nothing found.").color(muted()));
+        }
+        for p in items {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&p.app).small().strong().color(if p.call { OK } else { accent() }));
+                    let when = chrono::DateTime::from_timestamp(p.at, 0)
+                        .map(|t| t.with_timezone(&chrono::Local).format("%a %d %b · %H:%M").to_string())
+                        .unwrap_or_default();
+                    ui.label(RichText::new(format!("· {} · {when}", p.phone)).small().color(muted()));
+                });
+                note_body(ui, &p.title, RichText::new(&p.title).strong());
+                if !p.text.is_empty() {
+                    note_body(ui, &p.text, RichText::new(&p.text).color(theme::mix(muted(), text(), 0.5)));
+                }
+            });
+            ui.add_space(6.0);
         }
     }
 
@@ -964,6 +1043,14 @@ impl App {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
                 ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).color(muted()));
+                if v.features >= 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (label, fill) = if v.finding { ("Stop ringing", WARN.gamma_multiply(0.3)) } else { ("Find phone", surface_hi()) };
+                        if ui.add(egui::Button::new(label).fill(fill)).on_hover_text("Rings the phone loudly, even on silent").clicked() {
+                            self.send(HubCmd::FindPhone(fp, !v.finding));
+                        }
+                    });
+                }
             });
         });
     }
@@ -1171,6 +1258,46 @@ impl App {
             toggle_row(ui, &mut s.notify_sound, "Chime in the headset", "A soft two-note chime for each new notification.");
             toggle_row(ui, &mut s.ring_on_calls, "Ring in the headset for calls", "Rings until you answer or decline on the phone (at most 45 s).");
             percent_slider(ui, &mut s.alert_volume, 0.0..=1.0, "Alert loudness", "How loud the chime and the call ring are in the headset.");
+            toggle_row(ui, &mut s.notify_persistent, "Keep notifications on screen", "They stay until you close them, instead of fading after a few seconds.");
+            toggle_row(ui, &mut s.quiet_hours, "Quiet hours", "No popups or chimes during these hours. Alerts still collect in the list.");
+            if s.quiet_hours {
+                ui.horizontal(|ui| {
+                    ui.label("From");
+                    time_picker(ui, "q-start", &mut s.quiet_start);
+                    ui.label("to");
+                    time_picker(ui, "q-end", &mut s.quiet_end);
+                });
+                toggle_row(ui, &mut s.quiet_allow_calls, "Let calls ring during quiet hours", "");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("History").strong());
+            let mut days = s.history_days as f32;
+            if percentless_slider(
+                ui,
+                &mut days,
+                0.0..=90.0,
+                "Keep notifications for",
+                &if s.history_days == 0 { "off".to_string() } else { format!("{} days", s.history_days) },
+            ) {
+                s.history_days = days.round() as u32;
+            }
+            let apps: Vec<String> = self.hub.state.lock().unwrap().seen_apps.iter().cloned().collect();
+            if !apps.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Apps shown on this PC").strong());
+                ui.label(RichText::new("Turn an app off to keep its notifications on the phone only. Calls always come through.").small().color(muted()));
+                ui.horizontal_wrapped(|ui| {
+                    for app in apps {
+                        let mut on = !s.blocked_apps.iter().any(|a| a.eq_ignore_ascii_case(&app));
+                        if ui.checkbox(&mut on, &app).changed() {
+                            s.blocked_apps.retain(|a| !a.eq_ignore_ascii_case(&app));
+                            if !on {
+                                s.blocked_apps.push(app);
+                            }
+                        }
+                    }
+                });
+            }
         });
 
         section(ui, "PC sound to phones", |ui| {
@@ -1591,6 +1718,15 @@ fn color_edit(ui: &mut egui::Ui, id: &str, c: &mut [u8; 4]) {
 }
 
 /// A labelled slider with a custom value text.
+/// A line of notification text; right-to-left text lines up on the right of the card.
+fn note_body(ui: &mut egui::Ui, t: &str, rich: RichText) {
+    if crate::text::reads_rtl(t) {
+        ui.with_layout(Layout::top_down(Align::Max), |ui| ui.label(rich));
+    } else {
+        ui.label(rich);
+    }
+}
+
 /// Interface size, 70–200 % in 5 % steps with tick marks. The zoom is applied when the drag
 /// ends: zooming while dragging moves the slider under the pointer and the drag fights it.
 fn size_slider(ui: &mut egui::Ui, current: f32) -> Option<f32> {
@@ -1628,6 +1764,17 @@ fn size_slider(ui: &mut egui::Ui, current: f32) -> Option<f32> {
     });
     ui.add_space(14.0);
     out
+}
+
+/// Hours and minutes (minutes after midnight), 24-hour.
+fn time_picker(ui: &mut egui::Ui, id: &str, v: &mut u16) {
+    let (mut h, mut m) = (*v / 60, *v % 60);
+    ui.push_id(id, |ui| {
+        ui.add(egui::DragValue::new(&mut h).range(0..=23).custom_formatter(|n, _| format!("{n:02}")));
+        ui.label(":");
+        ui.add(egui::DragValue::new(&mut m).range(0..=59).speed(0.5).custom_formatter(|n, _| format!("{n:02}")));
+    });
+    *v = h * 60 + m;
 }
 
 fn percentless_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, title: &str, value: &str) -> bool {

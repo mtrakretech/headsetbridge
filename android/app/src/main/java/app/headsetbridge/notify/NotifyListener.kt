@@ -17,6 +17,24 @@ import app.headsetbridge.core.NotificationFilter
  */
 class NotifyListener : NotificationListenerService() {
     private val forwarded = HashSet<String>()
+    /** Reply actions (with their text field) of forwarded notifications, by key. */
+    private val replies = HashMap<String, Notification.Action>()
+    private val actions = object : CoreBridge.NotifyActions {
+        override fun dismiss(id: String) {
+            runCatching { cancelNotification(id) }
+        }
+
+        override fun reply(id: String, text: String) {
+            val action = replies[id] ?: return
+            val inputs = action.remoteInputs ?: return
+            val intent = android.content.Intent()
+            val results = android.os.Bundle()
+            for (input in inputs) results.putCharSequence(input.resultKey, text)
+            android.app.RemoteInput.addResultsToIntent(inputs, intent, results)
+            runCatching { action.actionIntent.send(this@NotifyListener, 0, intent) }
+                .onFailure { android.util.Log.w(TAG, "reply failed: $it") }
+        }
+    }
     private var sessions: MediaSessionManager? = null
     private var controller: MediaController? = null
     private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { list -> follow(list) }
@@ -36,6 +54,7 @@ class NotifyListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         CoreBridge.init(this)
+        CoreBridge.notifyActions = actions
         sessions = getSystemService(MediaSessionManager::class.java)
         runCatching {
             sessions?.addOnActiveSessionsChangedListener(sessionsChanged, component())
@@ -44,6 +63,7 @@ class NotifyListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        if (CoreBridge.notifyActions === actions) CoreBridge.notifyActions = null
         runCatching { sessions?.removeOnActiveSessionsChangedListener(sessionsChanged) }
         controller?.unregisterCallback(controllerCallback)
         controller = null
@@ -79,10 +99,13 @@ class NotifyListener : NotificationListenerService() {
         if (NotificationFilter.isSilentUpdate(sbn.key in forwarded, onlyOnce)) return
         forwarded += sbn.key
         android.util.Log.i(TAG, "forward ${sbn.packageName} (${title.length}+${text.length} chars)")
-        CoreBridge.notify(sbn.key, appLabel(sbn.packageName), title, text, NotificationFilter.isCall(n.category))
+        val reply = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+        if (reply != null) replies[sbn.key] = reply else replies.remove(sbn.key)
+        CoreBridge.notify(sbn.key, appLabel(sbn.packageName), title, text, NotificationFilter.isCall(n.category), canReply = reply != null)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        replies.remove(sbn.key)
         if (forwarded.remove(sbn.key)) CoreBridge.notifyRemoved(sbn.key)
     }
 

@@ -3,7 +3,7 @@
 use super::{CLOSE_REJECTED, CLOSE_SHUTDOWN, mono_us};
 use crate::audio::{AudioConfig, CodecError, OpusEncoder, Playback, SilenceGate};
 use crate::identity::{DeviceIdentity, Fingerprint, pairing_code};
-use crate::proto::{AudioPacket, ControlMsg, DeviceKind, PROTOCOL_VERSION, ProtoError, read_frame, write_frame};
+use crate::proto::{AudioPacket, ControlMsg, DeviceKind, FEATURES, PROTOCOL_VERSION, ProtoError, read_control, read_frame_ext, write_frame, write_frame_ext};
 use crate::transport::{client_config, peer_fingerprint};
 use bytes::Bytes;
 use std::collections::HashMap;
@@ -102,18 +102,22 @@ impl PendingSession {
 
     /// Resolves once the PC accepts; `Err(Rejected)` if it refuses.
     pub async fn accepted(mut self) -> Result<SenderSession, SessionError> {
-        match read_frame::<_, ControlMsg>(&mut self.recv).await {
-            Ok(ControlMsg::Welcome { .. }) => {}
+        let pc_features = match read_frame_ext::<_, ControlMsg>(&mut self.recv).await {
+            Ok((ControlMsg::Welcome { .. }, f)) => f,
             Ok(other) => return Err(SessionError::Unexpected(format!("{other:?}"))),
             Err(e) => {
                 let _ = self.conn.closed().await;
                 return Err(map_closed(e.into(), &self.conn));
             }
-        }
+        };
         let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ControlMsg>();
         let mut send = self.send;
         tokio::spawn(async move {
             while let Some(m) = ctrl_rx.recv().await {
+                // An older PC would drop the connection on a message it can't read.
+                if m.needs() > pc_features {
+                    continue;
+                }
                 if write_frame(&mut send, &m).await.is_err() {
                     break;
                 }
@@ -125,7 +129,7 @@ impl PendingSession {
         let playback: Arc<Mutex<Option<Playback>>> = Arc::new(Mutex::new(None));
         let pb = playback.clone();
         tokio::spawn(async move {
-            while let Ok(m) = read_frame::<_, ControlMsg>(&mut recv).await {
+            while let Ok(m) = read_control(&mut recv).await {
                 match &m {
                     ControlMsg::PcAudio { playing } => {
                         pc_audio_tx.send_replace(*playing);
@@ -188,7 +192,7 @@ impl SenderSession {
         let server_fp = peer_fingerprint(&conn).ok_or_else(|| SessionError::Unexpected("no server certificate".into()))?;
         let (mut send, recv) = conn.open_bi().await?;
         let hello = ControlMsg::Hello { protocol: PROTOCOL_VERSION, device_name: device_name.to_string(), device_kind: DeviceKind::Phone };
-        write_frame(&mut send, &hello).await?;
+        write_frame_ext(&mut send, &hello, FEATURES).await?;
         let code = pairing_code(&server_fp, &id.fingerprint());
         Ok(PendingSession { endpoint, conn, send, recv, server_fp, code })
     }

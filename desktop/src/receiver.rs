@@ -3,7 +3,7 @@
 use crate::alerts::{Alert, Alerts};
 use crate::drift::DriftCorrector;
 use crate::media::NowPlaying;
-use crate::notes::{Note, Notes};
+use crate::notes::{History, Note, Notes, Past};
 use crate::pc_capture::{PcCapture, SinkMute};
 use crate::player::PwPlayer;
 use crate::settings::Settings;
@@ -67,6 +67,10 @@ pub struct PhoneView {
     pub receiving_pc: bool,
     /// The phone's own "pause the PC while I play" setting (on unless the phone says off).
     pub pause_pc: bool,
+    /// The phone app's feature level: 1+ can be replied to, cleared and found from the PC.
+    pub features: u32,
+    /// "Find my phone" is ringing.
+    pub finding: bool,
 }
 
 impl PhoneView {
@@ -85,6 +89,8 @@ impl PhoneView {
             now_playing: None,
             receiving_pc: false,
             pause_pc: true,
+            features: 0,
+            finding: false,
         }
     }
 
@@ -113,10 +119,16 @@ pub struct HubState {
     /// What the PC's own media player shows.
     pub pc_now_playing: Option<NowPlaying>,
     pub notes: Notes,
+    /// Past notifications (saved), for the History list and search.
+    pub history: History,
+    /// Every phone app seen sending notifications, for the per-app filter.
+    pub seen_apps: std::collections::BTreeSet<String>,
     /// An incoming call ringing in the headset: (phone, caller).
     pub ringing: Option<(Fingerprint, String)>,
 }
 
+// Commands are rare (user clicks), so the large Settings variant costs nothing that matters.
+#[allow(clippy::large_enum_variant)]
 pub enum HubCmd {
     Approve(Fingerprint, String),
     Reject(Fingerprint),
@@ -135,7 +147,16 @@ pub enum HubCmd {
     /// Start/stop sending the PC's sound to a phone.
     PcToPhone(Fingerprint, bool),
     StopRinging,
+    /// Clear every notification here and on the phones.
     ClearNotes,
+    /// Clear one notification here and on its phone.
+    DismissNote(Fingerprint, String),
+    /// Answer a phone notification (a chat message) with text.
+    ReplyNote(Fingerprint, String, String),
+    /// Make a phone ring loudly (find it), or stop.
+    FindPhone(Fingerprint, bool),
+    /// Forget the saved notification history.
+    ClearHistory,
     /// From the media thread: the PC player's position and track length, ms.
     PcProgress(u64, u64),
     /// From the media thread: the PC's output volume and mute.
@@ -203,6 +224,13 @@ async fn run(
 ) {
     let dir = crate::settings::config_dir();
     crate::pc_capture::recover_stale_mute(&dir);
+    {
+        let mut h = History::load(&dir.join("history.json"));
+        h.prune(settings.history_days, chrono::Utc::now().timestamp());
+        let mut st = state.lock().unwrap();
+        st.seen_apps = h.items.iter().map(|p| p.app.clone()).collect();
+        st.history = h;
+    }
     let alerts = Alerts::start();
     alerts.send(Alert::Loudness(settings.alert_volume));
     let id = match DeviceIdentity::load_or_create(&dir, &pc_name_for(&settings)) {
@@ -327,7 +355,7 @@ async fn run(
                         set_volume(fp, None, Some(muted), &mut settings, &pipelines, &state);
                         dirty = true;
                     }
-                    ReceiverEvent::PhoneOnline { fp, conn, name } => {
+                    ReceiverEvent::PhoneOnline { fp, conn, name, features } => {
                         online.entry(fp).or_default().insert(conn);
                         let hex = fp.to_hex();
                         let volume = *settings.volume_per_phone.get(&hex).unwrap_or(&settings.default_volume);
@@ -337,6 +365,7 @@ async fn run(
                             let v = st.phones.entry(fp).or_insert_with(|| PhoneView::new(name.clone(), volume, muted));
                             v.name = name;
                             v.online = true;
+                            v.features = features;
                         }
                         server.send_to(fp, ControlMsg::PcAudio { playing: pc_playing && settings.pause_phone_when_pc_plays });
                         if let Some(np) = &pc_np {
@@ -375,7 +404,24 @@ async fn run(
                         let key = format!("{}:{id}", fp.to_hex());
                         let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
                         eprintln!("notify: {app} from {phone} (call: {call})");
-                        let receiving = share.targets.contains(&fp);
+                        {
+                            let mut st = state.lock().unwrap();
+                            st.seen_apps.insert(app.clone());
+                            let now = chrono::Utc::now().timestamp();
+                            st.history.add(Past { phone: phone.clone(), app: app.clone(), title: title.clone(), text: text.clone(), call, at: now }, settings.history_days, now);
+                            let _ = st.history.save(&dir.join("history.json"));
+                        }
+                        // Blocked apps don't reach the PC at all (calls always do).
+                        if !call && settings.blocked_apps.iter().any(|a| a.eq_ignore_ascii_case(&app)) {
+                            continue;
+                        }
+                        let quiet = settings.quiet_hours && {
+                            use chrono::Timelike;
+                            let t = chrono::Local::now();
+                            crate::notes::in_quiet_hours(settings.quiet_start, settings.quiet_end, (t.hour() * 60 + t.minute()) as u16)
+                        };
+                        let silenced = quiet && !(call && settings.quiet_allow_calls);
+                        let receiving = share.targets.contains(&fp) || silenced;
                         if call {
                             if settings.ring_on_calls && !receiving {
                                 alerts.send(Alert::Ring(key.clone()));
@@ -395,12 +441,17 @@ async fn run(
                                 alerts.send(Alert::Chime);
                             }
                         }
-                        if settings.notify_desktop {
+                        if settings.notify_desktop && !silenced {
                             let head = if call { format!("Incoming call · {phone}") } else { format!("{app} · {phone}") };
                             let body = if text.is_empty() { title.clone() } else { format!("{title}\n{text}") };
-                            alerts.send(Alert::Show { key, title: head, body, urgent: call });
+                            alerts.send(Alert::Show { key, title: head, body, urgent: call || settings.notify_persistent });
                         }
-                        state.lock().unwrap().notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now() });
+                        let mut st = state.lock().unwrap();
+                        let can_reply = st.notes.list().iter().any(|n| n.fp == fp && n.id == id && n.can_reply);
+                        st.notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now(), can_reply });
+                    }
+                    ReceiverEvent::NotifyActions { fp, id, can_reply } => {
+                        state.lock().unwrap().notes.set_can_reply(fp, &id, can_reply);
                     }
                     ReceiverEvent::NotifyRemoved { fp, id } => {
                         let key = format!("{}:{id}", fp.to_hex());
@@ -548,7 +599,38 @@ async fn run(
                         alerts.send(Alert::StopAll);
                         state.lock().unwrap().ringing = None;
                     }
-                    HubCmd::ClearNotes => state.lock().unwrap().notes.clear(),
+                    HubCmd::ClearNotes => {
+                        let mut st = state.lock().unwrap();
+                        for n in st.notes.list() {
+                            if !n.call {
+                                server.send_to(n.fp, ControlMsg::DismissNotify { id: n.id.clone() });
+                                alerts.send(Alert::Close(format!("{}:{}", n.fp.to_hex(), n.id)));
+                            }
+                        }
+                        st.notes.clear();
+                    }
+                    HubCmd::DismissNote(fp, id) => {
+                        server.send_to(fp, ControlMsg::DismissNotify { id: id.clone() });
+                        alerts.send(Alert::Close(format!("{}:{id}", fp.to_hex())));
+                        state.lock().unwrap().notes.remove(fp, &id);
+                    }
+                    HubCmd::ReplyNote(fp, id, text) => {
+                        let text: String = text.trim().chars().take(2000).collect();
+                        if !text.is_empty() {
+                            server.send_to(fp, ControlMsg::ReplyNotify { id, text });
+                        }
+                    }
+                    HubCmd::FindPhone(fp, on) => {
+                        server.send_to(fp, ControlMsg::FindPhone { on });
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.finding = on;
+                        }
+                    }
+                    HubCmd::ClearHistory => {
+                        let mut st = state.lock().unwrap();
+                        st.history.items.clear();
+                        let _ = st.history.save(&dir.join("history.json"));
+                    }
                     HubCmd::PcProgress(position_ms, length_ms) => {
                         pc_progress = Some((position_ms, length_ms));
                         server.broadcast(ControlMsg::Progress { position_ms, length_ms });

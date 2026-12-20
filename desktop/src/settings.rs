@@ -61,6 +61,18 @@ pub struct Settings {
     pub window: Option<WinGeom>,
     /// Themes the user saved from the editor, by name.
     pub custom_themes: Vec<crate::theme::Look>,
+    /// Desktop notifications stay on screen until dismissed.
+    pub notify_persistent: bool,
+    /// Quiet hours: no popups or chimes between these times (minutes after midnight).
+    pub quiet_hours: bool,
+    pub quiet_start: u16,
+    pub quiet_end: u16,
+    /// Calls still ring during quiet hours.
+    pub quiet_allow_calls: bool,
+    /// Phone apps whose notifications are not shown on the PC.
+    pub blocked_apps: Vec<String>,
+    /// Days of notification history to keep (0 = keep none).
+    pub history_days: u32,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -101,6 +113,13 @@ impl Default for Settings {
             pc_name: String::new(),
             window: None,
             custom_themes: Vec::new(),
+            notify_persistent: false,
+            quiet_hours: false,
+            quiet_start: 22 * 60,
+            quiet_end: 7 * 60,
+            quiet_allow_calls: true,
+            blocked_apps: Vec::new(),
+            history_days: 7,
         }
     }
 }

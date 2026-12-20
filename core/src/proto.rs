@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const PROTOCOL_VERSION: u16 = 1;
+
+/// What this build understands beyond protocol 1. It rides after `Hello` / `Welcome` in the
+/// same frame, where older builds never look (they ignore trailing bytes), so old and new
+/// apps still talk. 0 = an older build: send it none of the messages marked "feature 1".
+pub const FEATURES: u32 = 1;
 const KIND_AUDIO: u8 = 1;
 const HEADER_LEN: usize = 1 + 4 + 8;
 pub const MAX_CTRL_FRAME: usize = 64 * 1024;
@@ -169,6 +174,35 @@ pub enum ControlMsg {
     PausePcMedia {
         on: bool,
     },
+    // ---- Feature 1 (send only to a peer whose FEATURES >= 1) ----
+    /// PC → phone: the user cleared this notification on the PC; clear it on the phone.
+    DismissNotify {
+        id: String,
+    },
+    /// PC → phone: answer this notification (a chat message) with `text`.
+    ReplyNotify {
+        id: String,
+        text: String,
+    },
+    /// Phone → PC: what can be done with notification `id` from the PC.
+    NotifyActions {
+        id: String,
+        can_reply: bool,
+    },
+    /// PC → phone: ring loudly (even on silent) until `on: false` or the user stops it.
+    FindPhone {
+        on: bool,
+    },
+}
+
+impl ControlMsg {
+    /// The feature level a peer needs to understand this message.
+    pub fn needs(&self) -> u32 {
+        match self {
+            ControlMsg::DismissNotify { .. } | ControlMsg::ReplyNotify { .. } | ControlMsg::NotifyActions { .. } | ControlMsg::FindPhone { .. } => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// Write one length-prefixed (u32 BE) postcard frame.
@@ -185,8 +219,29 @@ pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T
     Ok(())
 }
 
-/// Read one length-prefixed postcard frame; frames over 64 KiB are rejected.
-pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<T, ProtoError> {
+/// Write `msg` followed by our feature level, in one frame (for `Hello` and `Welcome`).
+pub async fn write_frame_ext<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T, features: u32) -> Result<(), ProtoError> {
+    let mut body = postcard::to_allocvec(msg)?;
+    body.extend(postcard::to_allocvec(&features)?);
+    if body.len() > MAX_CTRL_FRAME {
+        return Err(ProtoError::Oversize(body.len()));
+    }
+    let mut buf = Vec::with_capacity(4 + body.len());
+    buf.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    buf.extend_from_slice(&body);
+    w.write_all(&buf).await?;
+    Ok(())
+}
+
+/// Read one frame written by `write_frame_ext`; an older peer's frame gives features 0.
+pub async fn read_frame_ext<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<(T, u32), ProtoError> {
+    let body = read_body(r).await?;
+    let (msg, rest) = postcard::take_from_bytes::<T>(&body)?;
+    let features = postcard::from_bytes::<u32>(rest).unwrap_or(0);
+    Ok((msg, features))
+}
+
+async fn read_body<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>, ProtoError> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await?;
     let len = u32::from_be_bytes(len) as usize;
@@ -195,6 +250,23 @@ pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) ->
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await?;
+    Ok(body)
+}
+
+/// Read control frames until the stream ends, skipping any this build can't decode (a newer
+/// peer's message): the frame was read whole, so the stream stays in step.
+pub async fn read_control<R: AsyncRead + Unpin>(r: &mut R) -> Result<ControlMsg, ProtoError> {
+    loop {
+        match read_frame::<_, ControlMsg>(r).await {
+            Err(ProtoError::Codec(_)) => continue,
+            other => return other,
+        }
+    }
+}
+
+/// Read one length-prefixed postcard frame; frames over 64 KiB are rejected.
+pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<T, ProtoError> {
+    let body = read_body(r).await?;
     Ok(postcard::from_bytes(&body)?)
 }
 
@@ -203,6 +275,40 @@ mod tests {
     use super::*;
     use crate::audio::{AudioConfig, LatencyMode};
     use bytes::Bytes;
+
+    fn hello() -> ControlMsg {
+        ControlMsg::Hello { protocol: PROTOCOL_VERSION, device_name: "P".into(), device_kind: DeviceKind::Phone }
+    }
+
+    #[tokio::test]
+    async fn new_hello_is_read_by_old_builds_and_old_hello_by_new() {
+        let mut buf = Vec::new();
+        write_frame_ext(&mut buf, &hello(), FEATURES).await.unwrap();
+        // An older build uses plain read_frame and must still see a normal Hello.
+        assert_eq!(read_frame::<_, ControlMsg>(&mut &buf[..]).await.unwrap(), hello());
+        assert_eq!(read_frame_ext::<_, ControlMsg>(&mut &buf[..]).await.unwrap(), (hello(), FEATURES));
+        let mut old = Vec::new();
+        write_frame(&mut old, &hello()).await.unwrap();
+        assert_eq!(read_frame_ext::<_, ControlMsg>(&mut &old[..]).await.unwrap(), (hello(), 0));
+    }
+
+    #[tokio::test]
+    async fn unknown_messages_are_skipped_not_fatal() {
+        let mut buf = Vec::new();
+        // A message from a future build: variant index 250, which this build doesn't have.
+        let body = [250u8, 1, 2, 3];
+        buf.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&body);
+        write_frame(&mut buf, &ControlMsg::StreamStop).await.unwrap();
+        assert_eq!(read_control(&mut &buf[..]).await.unwrap(), ControlMsg::StreamStop);
+    }
+
+    #[test]
+    fn new_messages_need_feature_1() {
+        assert_eq!(ControlMsg::DismissNotify { id: "a".into() }.needs(), 1);
+        assert_eq!(ControlMsg::FindPhone { on: true }.needs(), 1);
+        assert_eq!(ControlMsg::StreamStop.needs(), 0);
+    }
 
     #[test]
     fn audio_packet_roundtrip() {

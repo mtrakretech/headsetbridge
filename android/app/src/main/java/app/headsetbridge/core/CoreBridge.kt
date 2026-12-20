@@ -98,6 +98,9 @@ object CoreBridge {
 
     private var lastBattery: Pair<Int, Boolean>? = null
     private var lastNowPlaying: NowPlaying? = null
+    private val _phonePlaying = MutableStateFlow(false)
+    /** The phone's own media player is playing (for the notification's Pause/Play button). */
+    val phonePlaying: StateFlow<Boolean> = _phonePlaying
 
     lateinit var deviceName: String
         private set
@@ -165,6 +168,18 @@ object CoreBridge {
 
             override fun onPcVolume(level: Float, muted: Boolean) {
                 _pcVolume.value = level to muted
+            }
+
+            override fun onDismissNotify(id: String) {
+                notifyActions?.dismiss(id)
+            }
+
+            override fun onReplyNotify(id: String, text: String) {
+                notifyActions?.reply(id, text)
+            }
+
+            override fun onFindPhone(on: Boolean) {
+                FindPhone.set(appContext, on)
             }
 
             override fun onPcNowPlaying(app: String, title: String, artist: String, playing: Boolean) {
@@ -304,9 +319,22 @@ object CoreBridge {
         }
     }
 
-    fun notify(id: String, app: String, title: String, text: String, call: Boolean) {
-        if (::sender.isInitialized) sender.notify(id, app, title, text, call)
+    /** What the notification listener does when the PC clears or answers a notification. */
+    interface NotifyActions {
+        fun dismiss(id: String)
+        fun reply(id: String, text: String)
     }
+
+    @Volatile var notifyActions: NotifyActions? = null
+
+    fun notify(id: String, app: String, title: String, text: String, call: Boolean, canReply: Boolean = false) {
+        if (!::sender.isInitialized) return
+        sender.notify(id, app, title, text, call)
+        if (canReply) sender.notifyActions(id, true)
+    }
+
+    /** Pauses (or resumes) whatever the phone is playing: the notification's Pause/Play button. */
+    fun togglePhoneMedia() = pressMediaKey(MediaCmd.PLAY_PAUSE)
 
     fun notifyRemoved(id: String) {
         if (::sender.isInitialized) sender.notifyRemoved(id)
@@ -315,6 +343,7 @@ object CoreBridge {
     /** Our media player's state, for the PC's "now playing" card (sent only when it changes). */
     fun reportNowPlaying(app: String, title: String, artist: String, playing: Boolean) {
         val np = NowPlaying(app, title, artist, playing)
+        _phonePlaying.value = playing
         if (np == lastNowPlaying || !::sender.isInitialized) return
         lastNowPlaying = np
         sender.nowPlaying(app, title, artist, playing)

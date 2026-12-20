@@ -40,7 +40,7 @@ impl Tray {
         self.send(HubCmd::Settings(s));
     }
 
-    fn phone_menu(&self, fp: Fingerprint, name: &str, muted: bool, sharing: bool, volume: f32) -> ksni::MenuItem<Self> {
+    fn phone_menu(&self, fp: Fingerprint, name: &str, muted: bool, sharing: bool, volume: f32, finding: Option<bool>) -> ksni::MenuItem<Self> {
         use ksni::menu::*;
         let presets = RadioGroup {
             selected: nearest_preset(volume),
@@ -66,7 +66,17 @@ impl Tray {
                 .into(),
                 MenuItem::Separator,
                 presets.into(),
-            ],
+            ]
+            .into_iter()
+            .chain(finding.map(|on| {
+                StandardItem {
+                    label: if on { "Stop ringing".into() } else { "Find phone".into() },
+                    activate: Box::new(move |t: &mut Self| t.send(HubCmd::FindPhone(fp, !on))),
+                    ..Default::default()
+                }
+                .into()
+            }))
+            .collect(),
             ..Default::default()
         }
         .into()
@@ -104,7 +114,12 @@ impl ksni::Tray for Tray {
         use ksni::menu::*;
         let (phones, settings) = {
             let st = self.hub.state.lock().unwrap();
-            let mut p: Vec<_> = st.phones.iter().filter(|(_, v)| v.online).map(|(fp, v)| (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume)).collect();
+            let mut p: Vec<_> = st
+                .phones
+                .iter()
+                .filter(|(_, v)| v.online)
+                .map(|(fp, v)| (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume, (v.features >= 1).then_some(v.finding)))
+                .collect();
             p.sort_by(|a, b| a.1.cmp(&b.1));
             (p, st.settings.clone())
         };
@@ -115,8 +130,8 @@ impl ksni::Tray for Tray {
         if phones.is_empty() {
             m.push(StandardItem { label: "No phones connected".into(), enabled: false, ..Default::default() }.into());
         }
-        for (fp, name, muted, sharing, vol) in phones {
-            m.push(self.phone_menu(fp, &name, muted, sharing, vol));
+        for (fp, name, muted, sharing, vol, finding) in phones {
+            m.push(self.phone_menu(fp, &name, muted, sharing, vol, finding));
         }
         m.push(MenuItem::Separator);
         m.push(

@@ -109,6 +109,12 @@ pub trait HbListener: Send + Sync {
     fn on_pc_progress(&self, position_ms: u64, length_ms: u64);
     /// The PC's output volume (0.0–1.0) and mute.
     fn on_pc_volume(&self, level: f32, muted: bool);
+    /// The user cleared notification `id` on the PC: clear it on the phone.
+    fn on_dismiss_notify(&self, id: String);
+    /// The user answered notification `id` on the PC with `text`.
+    fn on_reply_notify(&self, id: String, text: String);
+    /// "Find my phone" from the PC: ring loudly (`true`) or stop.
+    fn on_find_phone(&self, on: bool);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -173,6 +179,9 @@ impl HbSender {
                         M::NowPlaying { app, title, artist, playing } => l.on_pc_now_playing(app, title, artist, playing),
                         M::Progress { position_ms, length_ms } => l.on_pc_progress(position_ms, length_ms),
                         M::PcVolume { level, muted } => l.on_pc_volume(level, muted),
+                        M::DismissNotify { id } => l.on_dismiss_notify(id),
+                        M::ReplyNotify { id, text } => l.on_reply_notify(id, text),
+                        M::FindPhone { on } => l.on_find_phone(on),
                         _ => {}
                     }
                 }
@@ -259,6 +268,11 @@ impl HbSender {
     /// Forwards a phone notification (or an incoming call when `call`) to the PC.
     pub fn notify(&self, id: String, app: String, title: String, text: String, call: bool) {
         self.control(hb_core::proto::ControlMsg::Notify { id, app: clip(app, 80), title: clip(title, 200), text: clip(text, 1000), call });
+    }
+
+    /// What the PC may do with notification `id` (send after `notify`).
+    pub fn notify_actions(&self, id: String, can_reply: bool) {
+        self.control(hb_core::proto::ControlMsg::NotifyActions { id, can_reply });
     }
 
     /// The notification `id` went away.

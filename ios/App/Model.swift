@@ -371,6 +371,23 @@ private final class Listener: HbListener, @unchecked Sendable {
     }
     func onPcProgress(positionMs: UInt64, lengthMs: UInt64) { Task { @MainActor in model?.progress(positionMs, lengthMs) } }
     func onPcVolume(level: Float, muted: Bool) { Task { @MainActor in model?.volume(level, muted) } }
+    // iOS gives apps no access to other apps' notifications, so there is nothing to clear or answer.
+    func onDismissNotify(id: String) {}
+    func onReplyNotify(id: String, text: String) {}
+    /// "Find my phone": a time-sensitive alert with sound (iOS doesn't let apps ring through silent mode).
+    func onFindPhone(on: Bool) {
+        let center = UNUserNotificationCenter.current()
+        guard on else {
+            center.removeDeliveredNotifications(withIdentifiers: ["hb-find"])
+            return
+        }
+        let c = UNMutableNotificationContent()
+        c.title = "Your PC is looking for this iPhone"
+        c.body = "Tap to open HeadsetBridge."
+        c.sound = .defaultCritical
+        c.interruptionLevel = .timeSensitive
+        center.add(UNNotificationRequest(identifier: "hb-find", content: c, trigger: nil))
+    }
 }
 
 /// The iPhone's own media volume. Apple offers no API to set it, only the system volume
