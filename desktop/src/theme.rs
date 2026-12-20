@@ -26,7 +26,7 @@ impl Default for Look {
 }
 
 /// (name, background, surface, text, accent, accent2), all #RRGGBBAA.
-pub const PRESETS: [(&str, u32, u32, u32, u32, u32); 8] = [
+pub const PRESETS: [(&str, u32, u32, u32, u32, u32); 18] = [
     ("Midnight", 0x0E1015FF, 0x171A21FF, 0xE8EAF0FF, 0x7C8CFFFF, 0x38BDF8FF),
     ("Graphite", 0x121212FF, 0x1C1C1EFF, 0xF2F2F7FF, 0x0A84FFFF, 0x64D2FFFF),
     ("Aurora", 0x0B1215FF, 0x132027FF, 0xE6F1F2FF, 0x2DD4BFFF, 0xA3E635FF),
@@ -35,6 +35,16 @@ pub const PRESETS: [(&str, u32, u32, u32, u32, u32); 8] = [
     ("Black", 0x000000FF, 0x101012FF, 0xFFFFFFFF, 0xF4F4F5FF, 0xA1A1AAFF),
     ("Paper", 0xF4F5F7FF, 0xFFFFFFFF, 0x15171CFF, 0x3B5BDBFF, 0x0CA678FF),
     ("Glass", 0x0E1015D0, 0xFFFFFF14, 0xF2F4F8FF, 0x7DD3FCFF, 0xC4B5FDFF),
+    ("Frost", 0x10151CFF, 0x18212BFF, 0xE5ECF4FF, 0x88C0D0FF, 0x81A1C1FF),
+    ("Ocean", 0x07131FFF, 0x0D1F30FF, 0xE3F2FDFF, 0x0EA5E9FF, 0x22D3EEFF),
+    ("Forest", 0x0C130FFF, 0x142019FF, 0xE7F2EAFF, 0x4ADE80FF, 0xA3E635FF),
+    ("Rose", 0x150D11FF, 0x22151BFF, 0xF8E8EEFF, 0xFB7185FF, 0xF9A8D4FF),
+    ("Sunset", 0x150E14FF, 0x221622FF, 0xFBEDE6FF, 0xF97316FF, 0xEC4899FF),
+    ("Slate", 0x0F172AFF, 0x1E293BFF, 0xE2E8F0FF, 0x94A3B8FF, 0x60A5FAFF),
+    ("Neon", 0x07070CFF, 0x12121CFF, 0xF5F5FFFF, 0x22FFAAFF, 0xFF2BD6FF),
+    ("Mint", 0x0B1414FF, 0x132222FF, 0xE6F7F4FF, 0x5EEAD4FF, 0x86EFACFF),
+    ("Latte", 0xF3EEE8FF, 0xFFFBF6FF, 0x2B211AFF, 0xB45309FF, 0x0F766EFF),
+    ("Sky", 0xEEF4FBFF, 0xFFFFFFFF, 0x0F1B2DFF, 0x2563EBFF, 0x06B6D4FF),
 ];
 
 fn rgba(x: u32) -> [u8; 4] {
@@ -51,7 +61,7 @@ pub fn preset(name: &str) -> Option<Look> {
         surface: rgba(sf),
         text: rgba(tx),
         radius: 12,
-        gradients: n != "Black" && n != "Paper",
+        gradients: !matches!(n, "Black" | "Paper" | "Latte" | "Sky"),
     })
 }
 

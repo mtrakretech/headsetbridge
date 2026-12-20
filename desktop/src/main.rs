@@ -178,6 +178,16 @@ fn main() {
         let (hub, tray_ok, w, update) = (hub.clone(), tray_ok.clone(), win.clone(), update.clone());
         let start_min = first && minimized && !start_invisible;
         let mut opts = options.clone();
+        // Open where the window was last (size and maximized everywhere; position where the
+        // desktop allows apps to place windows: Windows and X11, not Wayland).
+        if let Some(g) = hub_state.lock().ok().and_then(|s| s.settings.window) {
+            let (w, h) = (g.w.max(app::MIN_SIZE.0), g.h.max(app::MIN_SIZE.1));
+            opts.viewport = opts.viewport.with_inner_size([w, h]).with_maximized(g.maximized);
+            if let (Some(x), Some(y)) = (g.x, g.y) {
+                opts.viewport = opts.viewport.with_position([x, y]);
+                opts.centered = false;
+            }
+        }
         if first && start_invisible {
             opts.viewport = opts.viewport.with_visible(false);
         }

@@ -57,6 +57,21 @@ pub struct Settings {
     /// Name phones see for this PC. Empty = the computer's own name (hostname).
     /// Older settings files have no such key and keep the computer's name.
     pub pc_name: String,
+    /// Where the window was last: size, position and maximized, restored when it opens.
+    pub window: Option<WinGeom>,
+    /// Themes the user saved from the editor, by name.
+    pub custom_themes: Vec<crate::theme::Look>,
+}
+
+/// Window size and position in screen points (not affected by the interface size).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WinGeom {
+    pub w: f32,
+    pub h: f32,
+    /// Top-left corner; `None` where the desktop doesn't tell apps (Wayland).
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +99,8 @@ impl Default for Settings {
             ui_font: "Inter".into(),
             wave_style: crate::wave::WaveStyle::Bars,
             pc_name: String::new(),
+            window: None,
+            custom_themes: Vec::new(),
         }
     }
 }
@@ -117,6 +134,25 @@ pub fn config_dir() -> PathBuf {
 mod tests {
     use super::*;
     use hb_core::audio::LatencyMode;
+
+    #[test]
+    fn window_place_and_own_themes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let mut s = Settings::default();
+        s.window = Some(WinGeom { w: 900.0, h: 640.0, x: Some(2000.0), y: Some(120.0), maximized: false });
+        let mut mine = crate::theme::preset("Ocean").unwrap();
+        mine.preset = "My blue".into();
+        s.custom_themes.push(mine.clone());
+        s.save(&path).unwrap();
+        let back = Settings::load(&path);
+        assert_eq!(back.window, s.window);
+        assert_eq!(back.custom_themes, vec![mine]);
+        // Settings from older versions have neither and still load.
+        std::fs::write(&path, r#"{"port":47820}"#).unwrap();
+        let old = Settings::load(&path);
+        assert!(old.window.is_none() && old.custom_themes.is_empty());
+    }
 
     #[test]
     fn settings_defaults_and_roundtrip() {

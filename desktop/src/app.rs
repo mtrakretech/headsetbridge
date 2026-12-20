@@ -49,6 +49,11 @@ pub struct App {
     later: Option<String>,
     /// The PC name being typed in Settings; saved only on "Save" so phones don't see every keystroke.
     name_edit: Option<String>,
+    /// The sidebar logo (the app icon), made for this window.
+    logo: Option<egui::TextureHandle>,
+    /// Window geometry last saved, and when it last changed (saved once it settles).
+    geom_saved: Option<crate::settings::WinGeom>,
+    geom_changed: Option<(crate::settings::WinGeom, std::time::Instant)>,
 }
 
 /// Where the updater is, shown in Settings and the sidebar.
@@ -245,6 +250,9 @@ impl App {
             update,
             later: None,
             name_edit: None,
+            logo: None,
+            geom_saved: None,
+            geom_changed: None,
         }
     }
 
@@ -279,6 +287,11 @@ impl App {
             ctx.set_fonts(crate::text::font_definitions(&settings.ui_font));
             self.font_applied = settings.ui_font.clone();
         }
+        self.track_geometry(ctx, settings);
+        // A window that remembers its place opens there; only a first-ever window is fitted.
+        if !self.fitted && settings.window.is_some() {
+            self.fitted = true;
+        }
         // A fresh window is sized for a big screen; on a small one, shrink it to fit.
         if !self.fitted
             && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
@@ -303,6 +316,52 @@ impl App {
 
     fn send(&self, c: HubCmd) {
         let _ = self.hub.cmds.send(c);
+    }
+
+    /// Saves the window's size, position and maximized state once they stop changing.
+    fn track_geometry(&mut self, ctx: &egui::Context, settings: &mut Settings) {
+        let z = ctx.zoom_factor();
+        let Some(g) = ctx.input(|i| {
+            let v = i.viewport();
+            if v.minimized == Some(true) || v.fullscreen == Some(true) {
+                return None;
+            }
+            let inner = v.inner_rect?;
+            let maximized = v.maximized.unwrap_or(false);
+            let prev = settings.window;
+            // While maximized keep the normal size, so un-maximizing goes back to it.
+            let (w, h) = match (maximized, prev) {
+                (true, Some(p)) => (p.w, p.h),
+                _ => (inner.width() * z, inner.height() * z),
+            };
+            let pos = if maximized { prev.and_then(|p| p.x.zip(p.y)) } else { v.outer_rect.map(|r| (r.min.x * z, r.min.y * z)) };
+            Some(crate::settings::WinGeom { w: w.round(), h: h.round(), x: pos.map(|p| p.0.round()), y: pos.map(|p| p.1.round()), maximized })
+        }) else {
+            return;
+        };
+        if self.geom_saved.is_none() {
+            self.geom_saved = settings.window;
+        }
+        if self.geom_saved == Some(g) {
+            self.geom_changed = None;
+            return;
+        }
+        match self.geom_changed {
+            Some((last, at)) if last == g => {
+                if at.elapsed() > Duration::from_millis(700) {
+                    self.geom_saved = Some(g);
+                    self.geom_changed = None;
+                    settings.window = Some(g);
+                    self.send(HubCmd::Settings(settings.clone()));
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+            }
+            _ => {
+                self.geom_changed = Some((g, std::time::Instant::now()));
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
     }
 }
 
@@ -477,9 +536,12 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            let p = ui.painter();
-            theme::accent_fill(p, rect, theme::radius() as f32 * 0.8 + 2.0);
-            icons::paint(p, rect.shrink(8.0), Icon::Headphones, on_accent());
+            let px = (36.0 * ui.ctx().pixels_per_point()).round() as u32;
+            let logo = self.logo.get_or_insert_with(|| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &theme::icon_rgba(px));
+                ui.ctx().load_texture("app-logo", img, egui::TextureOptions::LINEAR)
+            });
+            ui.painter().image(logo.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
@@ -1000,10 +1062,8 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            let mut pct = s.ui_scale * 100.0;
-            let label = format!("{pct:.0}%");
-            if percentless_slider(ui, &mut pct, 70.0..=200.0, "Interface size", &label) {
-                s.ui_scale = (pct / 5.0).round() * 5.0 / 100.0;
+            if let Some(v) = size_slider(ui, s.ui_scale) {
+                s.ui_scale = v;
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Shortcuts: Ctrl + bigger · Ctrl − smaller · Ctrl 0 reset").small().color(muted()));
@@ -1033,7 +1093,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         });
 
-        section(ui, "Colors and shape", |ui| look_editor(ui, &mut s.look));
+        section(ui, "Colors and shape", |ui| look_editor(ui, &mut s.look, &mut s.custom_themes));
         if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
         }
@@ -1349,7 +1409,7 @@ fn percent_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusiv
 }
 
 /// Theme gallery plus full control over every color (with transparency) and shape.
-fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look) {
+fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look, mine: &mut Vec<theme::Look>) {
     ui.label(RichText::new("Theme").strong());
     ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
@@ -1362,7 +1422,8 @@ fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look) {
             }
         }
     });
-    let base = theme::preset(&look.preset);
+    my_themes(ui, look, mine);
+    let base = theme::preset(&look.preset).or_else(|| mine.iter().find(|m| m.preset == look.preset).cloned());
     let modified = base.as_ref().is_some_and(|b| b != look);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -1413,6 +1474,56 @@ fn look_editor(ui: &mut egui::Ui, look: &mut theme::Look) {
     }
     toggle_row(ui, &mut look.gradients, "Gradients", "Blend the two accents on the logo and the big buttons.");
     ui.label(RichText::new("Window opacity needs a desktop with compositing (GNOME, KDE).").small().color(muted()));
+}
+
+/// The user's own themes: save the current look under a name, apply, rename by saving
+/// again with the same name, delete.
+fn my_themes(ui: &mut egui::Ui, look: &mut theme::Look, mine: &mut Vec<theme::Look>) {
+    ui.add_space(10.0);
+    ui.label(RichText::new("My themes").strong());
+    if mine.is_empty() {
+        ui.label(RichText::new("Change any color or shape below, then save it here as your own theme.").small().color(muted()));
+    }
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
+        for (i, l) in mine.iter().enumerate() {
+            ui.vertical(|ui| {
+                if preset_tile(ui, l, look.preset == l.preset && look == l).clicked() {
+                    *look = l.clone();
+                }
+                if ui.small_button("Delete").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+    });
+    if let Some(i) = remove {
+        mine.remove(i);
+    }
+    let id = egui::Id::unique("my-theme-name");
+    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut name).hint_text("Theme name").desired_width(200.0));
+        let clean = name.trim().to_string();
+        let builtin = theme::PRESETS.iter().any(|p| p.0.eq_ignore_ascii_case(&clean));
+        let exists = mine.iter().any(|m| m.preset == clean);
+        let label = if exists { "Update theme" } else { "Save as theme" };
+        if ui.add_enabled(!clean.is_empty() && !builtin, egui::Button::new(label)).clicked() {
+            let mut l = look.clone();
+            l.preset = clean.clone();
+            match mine.iter_mut().find(|m| m.preset == clean) {
+                Some(m) => *m = l.clone(),
+                None => mine.push(l.clone()),
+            }
+            *look = l;
+            name.clear();
+        }
+        if builtin {
+            ui.label(RichText::new("That name is a built-in theme").small().color(muted()));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, name));
 }
 
 /// A small preview of a theme: its background, a card, both accents and text.
@@ -1480,6 +1591,45 @@ fn color_edit(ui: &mut egui::Ui, id: &str, c: &mut [u8; 4]) {
 }
 
 /// A labelled slider with a custom value text.
+/// Interface size, 70–200 % in 5 % steps with tick marks. The zoom is applied when the drag
+/// ends: zooming while dragging moves the slider under the pointer and the drag fights it.
+fn size_slider(ui: &mut egui::Ui, current: f32) -> Option<f32> {
+    let id = egui::Id::unique("ui-size-drag");
+    let mut pct: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(current * 100.0);
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.label("Interface size");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format!("{pct:.0}%")).color(muted()));
+            ui.spacing_mut().slider_width = 320.0;
+            let r = ui.add(egui::Slider::new(&mut pct, 70.0..=200.0).step_by(5.0).show_value(false).trailing_fill(true));
+            // Ticks every 10 %, longer and labelled at 100/150/200.
+            let rail = r.rect.shrink2(egui::vec2(r.rect.height() / 2.0, 0.0));
+            let p = ui.painter();
+            for k in (70..=200).step_by(10) {
+                let x = rail.left() + rail.width() * (k as f32 - 70.0) / 130.0;
+                let major = k % 50 == 0 || k == 70;
+                let y = r.rect.bottom() + 1.0;
+                p.line_segment([egui::pos2(x, y), egui::pos2(x, y + if major { 6.0 } else { 3.0 })], egui::Stroke::new(1.0, muted()));
+                if major {
+                    p.text(egui::pos2(x, y + 7.0), egui::Align2::CENTER_TOP, format!("{k}"), egui::FontId::proportional(10.0), muted());
+                }
+            }
+            let done = r.drag_stopped() || (r.changed() && !r.dragged());
+            if r.dragged() {
+                ui.data_mut(|d| d.insert_temp(id, pct));
+            } else {
+                ui.data_mut(|d| d.remove::<f32>(id));
+            }
+            if done {
+                out = Some((pct / 5.0).round() * 5.0 / 100.0);
+            }
+        });
+    });
+    ui.add_space(14.0);
+    out
+}
+
 fn percentless_slider(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, title: &str, value: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
