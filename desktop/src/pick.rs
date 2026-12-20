@@ -51,6 +51,7 @@ fn portal(title: &str) -> Option<Vec<PathBuf>> {
 }
 
 /// `file:///a%20b` → `/a b`
+#[cfg_attr(windows, allow(dead_code))]
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let bytes = rest.as_bytes();

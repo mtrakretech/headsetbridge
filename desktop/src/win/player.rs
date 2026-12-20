@@ -4,7 +4,7 @@
 //! moves to the new default device when headphones are plugged in or the old one goes away.
 
 use crate::rate::Upsampler;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use hb_core::audio::AudioConfig;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

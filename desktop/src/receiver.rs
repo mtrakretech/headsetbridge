@@ -148,6 +148,8 @@ pub struct HubState {
     pub transfers: Vec<crate::transfer::Transfer>,
     /// Text messages sent from this PC through a phone, newest first.
     pub sms: Vec<SmsOut>,
+    /// Why the global shortcuts don't work, if they don't.
+    pub hotkeys_error: Option<String>,
 }
 
 // Commands are rare (user clicks), so the large Settings variant costs nothing that matters.

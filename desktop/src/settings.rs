@@ -83,6 +83,8 @@ pub struct Settings {
     pub clipboard_sync: bool,
     /// Phones may send files to this PC (saved in Downloads/HeadsetBridge).
     pub accept_files: bool,
+    /// System-wide Ctrl+Alt shortcuts for the phone (the desktop asks once).
+    pub global_hotkeys: bool,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -135,6 +137,7 @@ impl Default for Settings {
             media_keys: true,
             clipboard_sync: false,
             accept_files: true,
+            global_hotkeys: false,
         }
     }
 }

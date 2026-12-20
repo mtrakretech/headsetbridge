@@ -46,11 +46,11 @@ pub fn start(t: Tray) -> bool {
 
 fn refresh(t: &Tray) {
     ICON.with(|c| {
-        if let Some((icon, last)) = c.borrow_mut().as_mut() {
-            if last.elapsed() > Duration::from_millis(700) {
-                *last = Instant::now();
-                icon.set_menu(Some(Box::new(build_menu(t))));
-            }
+        if let Some((icon, last)) = c.borrow_mut().as_mut()
+            && last.elapsed() > Duration::from_millis(700)
+        {
+            *last = Instant::now();
+            icon.set_menu(Some(Box::new(build_menu(t))));
         }
     });
 }
@@ -59,7 +59,16 @@ fn build_menu(t: &Tray) -> Menu {
     let m = Menu::new();
     let (phones, settings) = {
         let st = t.hub.state.lock().unwrap();
-        let mut p: Vec<_> = st.phones.iter().filter(|(_, v)| v.online).map(|(fp, v)| (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume)).collect();
+        let mut p: Vec<_> = st
+            .phones
+            .iter()
+            .filter(|(_, v)| v.online)
+            .map(|(fp, v)| {
+                let rec = (v.playing() || v.recording).then_some(v.recording);
+                let find = (v.features >= 1).then_some(v.finding);
+                (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume, rec, find)
+            })
+            .collect();
         p.sort_by(|a, b| a.1.cmp(&b.1));
         (p, st.settings.clone())
     };
@@ -68,7 +77,7 @@ fn build_menu(t: &Tray) -> Menu {
     if phones.is_empty() {
         let _ = m.append(&MenuItem::new("No phones connected", false, None));
     }
-    for (fp, name, muted, sharing, vol) in &phones {
+    for (fp, name, muted, sharing, vol, rec, find) in &phones {
         let h = fp.to_hex();
         let sub = Submenu::new(name, true);
         let _ = sub.append(&CheckMenuItem::with_id(format!("mute:{h}"), "Mute", true, *muted, None));
@@ -77,6 +86,12 @@ fn build_menu(t: &Tray) -> Menu {
         for (i, v) in VOLUME_PRESETS.iter().enumerate() {
             let on = (v - vol).abs() < 0.05;
             let _ = sub.append(&CheckMenuItem::with_id(format!("vol:{h}:{i}"), format!("Volume {}%", (v * 100.0).round()), true, on, None));
+        }
+        if let Some(on) = rec {
+            let _ = sub.append(&MenuItem::with_id(format!("rec:{h}"), if *on { "Stop recording" } else { "Record to file" }, true, None));
+        }
+        if let Some(on) = find {
+            let _ = sub.append(&MenuItem::with_id(format!("find:{h}"), if *on { "Stop ringing" } else { "Find phone" }, true, None));
         }
         let _ = m.append(&sub);
     }
@@ -163,10 +178,22 @@ fn act(t: &Tray, id: &str) {
                     }
                 }
                 ["vol", h, i] => {
-                    if let (Some(fp), Ok(i)) = (phone(h), i.parse::<usize>()) {
-                        if let Some(v) = VOLUME_PRESETS.get(i) {
-                            send(HubCmd::SetVolume(fp, *v));
-                        }
+                    if let (Some(fp), Ok(i)) = (phone(h), i.parse::<usize>())
+                        && let Some(v) = VOLUME_PRESETS.get(i)
+                    {
+                        send(HubCmd::SetVolume(fp, *v));
+                    }
+                }
+                ["rec", h] => {
+                    if let Some(fp) = phone(h) {
+                        let on = t.hub.state.lock().unwrap().phones.get(&fp).is_some_and(|v| v.recording);
+                        send(HubCmd::Record(fp, !on));
+                    }
+                }
+                ["find", h] => {
+                    if let Some(fp) = phone(h) {
+                        let on = t.hub.state.lock().unwrap().phones.get(&fp).is_some_and(|v| v.finding);
+                        send(HubCmd::FindPhone(fp, !on));
                     }
                 }
                 _ => {}

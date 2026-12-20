@@ -440,6 +440,7 @@ impl eframe::App for App {
                 phones,
                 trusted: s.trusted.clone(),
                 discoverable: s.discoverable,
+                hotkeys_error: s.hotkeys_error.clone(),
                 media_control: s.media_control,
                 pc_playing: s.pc_playing,
                 pc_name: s.pc_name.clone(),
@@ -539,6 +540,7 @@ struct Snapshot {
     phones: Vec<(Fingerprint, PhoneView)>,
     trusted: Vec<(Fingerprint, String)>,
     discoverable: bool,
+    hotkeys_error: Option<String>,
     media_control: bool,
     pc_playing: bool,
     pc_name: String,
@@ -1558,6 +1560,15 @@ impl App {
                 "Keyboard media keys control the phone",
                 "Play/pause, next and previous keys (and the desktop's media controls) work the phone's player while it plays.",
             );
+            toggle_row(
+                ui,
+                &mut s.global_hotkeys,
+                "Shortcuts everywhere",
+                "Ctrl+Alt+M mute · P play/pause · ←/→ previous/next · ↑/↓ louder/quieter · H open. Your desktop may ask to allow them, and lets you change the keys.",
+            );
+            if let Some(e) = &snap.hotkeys_error {
+                ui.label(RichText::new(format!("Shortcuts: {e}")).color(WARN).small());
+            }
         });
 
         section(ui, "Extras", |ui| {

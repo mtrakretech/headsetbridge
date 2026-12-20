@@ -12,6 +12,7 @@ mod clipboard;
 mod discovery;
 mod drift;
 mod dsp;
+mod hotkeys;
 mod icons;
 mod knock;
 mod media;
@@ -21,8 +22,8 @@ mod nic;
 mod notes;
 #[cfg_attr(windows, path = "win/pc_capture.rs")]
 mod pc_capture;
-#[cfg_attr(windows, path = "win/player.rs")]
 mod pick;
+#[cfg_attr(windows, path = "win/player.rs")]
 mod player;
 mod rate;
 mod receiver;
@@ -102,6 +103,10 @@ fn main() {
         }
     }
 
+    {
+        let w = win.clone();
+        hotkeys::spawn(hub.clone(), move || w.show());
+    }
     if let Some(l) = instance {
         let w = win.clone();
         let h = hub.clone();

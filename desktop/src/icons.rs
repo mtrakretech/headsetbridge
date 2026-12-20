@@ -21,8 +21,12 @@ pub enum Icon {
     Monitor,
     Call,
     Palette,
+    // Window buttons: the Linux window draws its own title bar.
+    #[cfg_attr(windows, allow(dead_code))]
     Close,
+    #[cfg_attr(windows, allow(dead_code))]
     Minimize,
+    #[cfg_attr(windows, allow(dead_code))]
     Maximize,
 }
 
