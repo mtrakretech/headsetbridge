@@ -216,6 +216,7 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
                 Text(if (muted) "Muted on the PC" else "How loud this phone plays on the PC", style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
             }
             PcSoundCard(displayName)
+            FilesSection(displayName)
             StopEverything()
         }
     }

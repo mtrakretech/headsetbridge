@@ -178,6 +178,10 @@ object CoreBridge {
                 notifyActions?.reply(id, text)
             }
 
+            override fun onFileEvent(id: ULong, outgoing: Boolean, name: String, done: ULong, size: ULong, savedPath: String?, error: String?) {
+                Files.onEvent(appContext, id, outgoing, name, done, size, savedPath, error)
+            }
+
             override fun onClipboard(text: String) {
                 if (!settings.clipboardSync.value) return
                 lastClip = text
@@ -345,6 +349,15 @@ object CoreBridge {
     }
 
     @Volatile private var lastClip: String? = null
+
+    fun isConnected() = _state.value is ConnState.Connected
+
+    /** Sends a file copy to the PC; the copy is deleted afterwards. */
+    fun sendFile(path: String, name: String) {
+        sender.sendFile(path, name, true)
+    }
+
+    fun cancelFile(id: ULong) = sender.cancelFile(id)
 
     /**
      * Sends the phone's clipboard text to the PC if it changed. Android lets apps read the

@@ -117,6 +117,11 @@ pub trait HbListener: Send + Sync {
     fn on_find_phone(&self, on: bool);
     /// The PC copied text: put it on the phone's clipboard (clipboard sync).
     fn on_clipboard(&self, text: String);
+    /// A file transfer moved on. `outgoing`: phone → PC. `saved_path` is set once an incoming
+    /// file is complete (in the app's own folder: move it where the user can see it);
+    /// `error` once a transfer failed or was cancelled; `done == size` when sent.
+    #[allow(clippy::too_many_arguments)]
+    fn on_file_event(&self, id: u64, outgoing: bool, name: String, done: u64, size: u64, saved_path: Option<String>, error: Option<String>);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -132,6 +137,10 @@ pub struct HbSender {
     /// Peak of the last captured frame, 0.0–1.0, as f32 bits.
     level: std::sync::atomic::AtomicU32,
     listener: Arc<Mutex<Option<Arc<dyn HbListener>>>>,
+    /// Where incoming files are written before the app moves them.
+    files_dir: PathBuf,
+    /// Outgoing transfers the user cancelled.
+    cancelled: Arc<Mutex<std::collections::HashSet<u64>>>,
 }
 
 #[uniffi::export]
@@ -139,7 +148,10 @@ impl HbSender {
     #[uniffi::constructor]
     pub fn new(data_dir: String, device_name: String) -> Result<Arc<Self>, HbError> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("hb-core").enable_all().build().map_err(fail)?;
-        let id = DeviceIdentity::load_or_create(&PathBuf::from(data_dir), &device_name).map_err(fail)?;
+        let id = DeviceIdentity::load_or_create(&PathBuf::from(&data_dir), &device_name).map_err(fail)?;
+        let files_dir = PathBuf::from(&data_dir).join("incoming");
+        // Leftovers of transfers cut off by a crash or kill.
+        let _ = std::fs::remove_dir_all(&files_dir);
         Ok(Arc::new(Self {
             rt,
             id,
@@ -149,6 +161,8 @@ impl HbSender {
             play_scratch: Mutex::new(Vec::with_capacity(3840)),
             level: std::sync::atomic::AtomicU32::new(0),
             listener: Arc::new(Mutex::new(None)),
+            files_dir,
+            cancelled: Arc::new(Mutex::new(Default::default())),
         }))
     }
 
@@ -170,10 +184,34 @@ impl HbSender {
         let mut states = sup.subscribe();
         if let Some(mut inbox) = sup.take_inbox() {
             let l = self.listener.clone();
+            let mut files = hb_core::files::Incoming::new(self.files_dir.clone());
+            let mut names: std::collections::HashMap<u64, (String, u64)> = Default::default();
             self.rt.spawn(async move {
+                use hb_core::files::Event as F;
                 use hb_core::proto::ControlMsg as M;
                 while let Some(m) = inbox.recv().await {
                     let Some(l) = l.lock().unwrap().clone() else { continue };
+                    if let Some(e) = files.handle(&m) {
+                        match e {
+                            F::Started { id, name, size } => {
+                                names.insert(id, (name.clone(), size));
+                                l.on_file_event(id, false, name, 0, size, None, None);
+                            }
+                            F::Progress { id, received, size } => {
+                                let name = names.get(&id).map(|n| n.0.clone()).unwrap_or_default();
+                                l.on_file_event(id, false, name, received, size, None, None);
+                            }
+                            F::Saved { id, path } => {
+                                let (name, size) = names.remove(&id).unwrap_or_default();
+                                l.on_file_event(id, false, name, size, size, Some(path.to_string_lossy().to_string()), None);
+                            }
+                            F::Failed { id, name, reason } => {
+                                names.remove(&id);
+                                l.on_file_event(id, false, name, 0, 0, None, Some(reason));
+                            }
+                        }
+                        continue;
+                    }
                     match m {
                         M::MediaCommand { cmd } => l.on_media_command(cmd.into()),
                         M::PcStreamStart { .. } => l.on_pc_stream(true),
@@ -271,6 +309,67 @@ impl HbSender {
     /// Forwards a phone notification (or an incoming call when `call`) to the PC.
     pub fn notify(&self, id: String, app: String, title: String, text: String, call: bool) {
         self.control(hb_core::proto::ControlMsg::Notify { id, app: clip(app, 80), title: clip(title, 200), text: clip(text, 1000), call });
+    }
+
+    /// Sends the file at `path` (a copy the app made) to the PC as `name`, in the background.
+    /// Progress arrives through `on_file_event` (outgoing). Deletes `path` when done when
+    /// `delete_after`. Returns the transfer id.
+    pub fn send_file(&self, path: String, name: String, delete_after: bool) -> u64 {
+        let id = hb_core::files::new_id();
+        let Some(sup) = self.sup.lock().unwrap().clone() else {
+            if let Some(l) = self.listener.lock().unwrap().clone() {
+                l.on_file_event(id, true, name, 0, 0, None, Some("not connected".into()));
+            }
+            return id;
+        };
+        let listener = self.listener.clone();
+        let cancelled = self.cancelled.clone();
+        std::thread::spawn(move || {
+            let report = |done: u64, size: u64, err: Option<String>| {
+                if let Some(l) = listener.lock().unwrap().clone() {
+                    l.on_file_event(id, true, name.clone(), done, size, None, err);
+                }
+            };
+            let res = std::fs::File::open(&path).and_then(|mut f| {
+                let size = f.metadata()?.len();
+                let mut done = 0u64;
+                let mut last = std::time::Instant::now();
+                report(0, size, None);
+                let sent = hb_core::files::send_reader(&mut f, &name, size, id, &mut |m| {
+                    if cancelled.lock().unwrap().remove(&id) {
+                        return false;
+                    }
+                    if let hb_core::proto::ControlMsg::FileChunk { data, .. } = &m {
+                        done += data.len() as u64;
+                        // About 8 MB/s, so the link's queue never piles up.
+                        std::thread::sleep(std::time::Duration::from_millis(6));
+                        if last.elapsed().as_millis() > 300 {
+                            report(done, size, None);
+                            last = std::time::Instant::now();
+                        }
+                    }
+                    matches!(sup.state(), hb_core::session::ConnState::Connected { .. }) && {
+                        sup.send_control(m);
+                        true
+                    }
+                })?;
+                Ok((sent, size))
+            });
+            match res {
+                Ok((sent, size)) if sent == size => report(size, size, None),
+                Ok((sent, size)) => report(sent, size, Some("stopped".into())),
+                Err(e) => report(0, 0, Some(e.to_string())),
+            }
+            if delete_after {
+                let _ = std::fs::remove_file(&path);
+            }
+        });
+        id
+    }
+
+    /// Stops an outgoing transfer.
+    pub fn cancel_file(&self, id: u64) {
+        self.cancelled.lock().unwrap().insert(id);
     }
 
     /// The phone's clipboard text, for the PC (clipboard sync).

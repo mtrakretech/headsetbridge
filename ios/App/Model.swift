@@ -376,6 +376,10 @@ private final class Listener: HbListener, @unchecked Sendable {
     func onReplyNotify(id: String, text: String) {}
     // While streaming only the broadcast extension runs, and it can't use the pasteboard.
     func onClipboard(text: String) {}
+    // Files need the app in front; the broadcast extension can't save them. Not offered on iOS yet.
+    func onFileEvent(id: UInt64, outgoing: Bool, name: String, done: UInt64, size: UInt64, savedPath: String?, error: String?) {
+        if let p = savedPath { try? FileManager.default.removeItem(atPath: p) }
+    }
     /// "Find my phone": a time-sensitive alert with sound (iOS doesn't let apps ring through silent mode).
     func onFindPhone(on: Bool) {
         let center = UNUserNotificationCenter.current()
