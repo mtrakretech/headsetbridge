@@ -92,10 +92,12 @@ fn main() {
         }),
     );
     // App-menu launcher pointing at this binary, so HeadsetBridge shows up in Activities.
-    if let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
+    // Development builds never take over the user's launcher or autostart entry.
+    let claim_entries = !cfg!(debug_assertions) || std::env::var_os("HB_DEV_OWN_LAUNCHER").is_some();
+    if claim_entries && let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
         let _ = autostart::install_launcher(&dir, &exe);
     }
-    if let (Some(dir), Ok(exe)) = (autostart::autostart_dir(), std::env::current_exe()) {
+    if claim_entries && let (Some(dir), Ok(exe)) = (autostart::autostart_dir(), std::env::current_exe()) {
         let _ = autostart::refresh(&dir, &exe);
     }
     if let Some(icons) = autostart::icons_dir() {
