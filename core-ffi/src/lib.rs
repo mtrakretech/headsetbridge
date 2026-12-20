@@ -115,6 +115,8 @@ pub trait HbListener: Send + Sync {
     fn on_reply_notify(&self, id: String, text: String);
     /// "Find my phone" from the PC: ring loudly (`true`) or stop.
     fn on_find_phone(&self, on: bool);
+    /// The PC copied text: put it on the phone's clipboard (clipboard sync).
+    fn on_clipboard(&self, text: String);
 }
 
 /// One phone-side engine. Kotlin keeps it alive for the app's lifetime; `handle()` is
@@ -182,6 +184,7 @@ impl HbSender {
                         M::DismissNotify { id } => l.on_dismiss_notify(id),
                         M::ReplyNotify { id, text } => l.on_reply_notify(id, text),
                         M::FindPhone { on } => l.on_find_phone(on),
+                        M::Clipboard { text } => l.on_clipboard(text),
                         _ => {}
                     }
                 }
@@ -268,6 +271,11 @@ impl HbSender {
     /// Forwards a phone notification (or an incoming call when `call`) to the PC.
     pub fn notify(&self, id: String, app: String, title: String, text: String, call: bool) {
         self.control(hb_core::proto::ControlMsg::Notify { id, app: clip(app, 80), title: clip(title, 200), text: clip(text, 1000), call });
+    }
+
+    /// The phone's clipboard text, for the PC (clipboard sync).
+    pub fn clipboard(&self, text: String) {
+        self.control(hb_core::proto::ControlMsg::Clipboard { text: clip(text, 60_000) });
     }
 
     /// What the PC may do with notification `id` (send after `notify`).

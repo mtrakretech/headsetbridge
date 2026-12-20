@@ -1410,6 +1410,15 @@ impl App {
             );
         });
 
+        section(ui, "Extras", |ui| {
+            toggle_row(
+                ui,
+                &mut s.clipboard_sync,
+                "Clipboard sync",
+                "Text you copy on this PC can be pasted on the phone, and text copied on the phone (with HeadsetBridge open) here.",
+            );
+        });
+
         section(ui, "PC sound to phones", |ui| {
             toggle_row(
                 ui,

@@ -160,6 +160,8 @@ pub enum HubCmd {
     FindPhone(Fingerprint, bool),
     /// Forget the saved notification history.
     ClearHistory,
+    /// From the clipboard thread: the PC copied text; send it to the phones.
+    ClipboardOut(String),
     /// From the media thread: the PC player's position and track length, ms.
     PcProgress(u64, u64),
     /// From the media thread: the PC's output volume and mute.
@@ -195,7 +197,15 @@ impl Hub {
         let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name_for(&settings), ..Default::default() }));
         let (tx, rx) = mpsc::unbounded_channel();
         let media = crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
-        tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint, media));
+        let (st, out) = (state.clone(), tx.clone());
+        let clipboard = crate::clipboard::spawn(
+            crate::clipboard::Shared::default(),
+            move || st.lock().map(|s| s.settings.clipboard_sync).unwrap_or(false),
+            move |text| {
+                let _ = out.send(HubCmd::ClipboardOut(text));
+            },
+        );
+        tokio::spawn(run(state.clone(), rx, settings, auto_approve, repaint, media, clipboard));
         Hub { state, cmds: tx }
     }
 }
@@ -226,6 +236,7 @@ async fn run(
     auto_approve: bool,
     repaint: Arc<dyn Fn() + Send + Sync>,
     media: std::sync::mpsc::Sender<crate::media::MediaReq>,
+    clipboard: crate::clipboard::Writer,
 ) {
     let dir = crate::settings::config_dir();
     crate::pc_capture::recover_stale_mute(&dir);
@@ -456,6 +467,11 @@ async fn run(
                         let can_reply = st.notes.list().iter().any(|n| n.fp == fp && n.id == id && n.can_reply);
                         st.notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now(), can_reply });
                     }
+                    ReceiverEvent::Clipboard { text, .. } => {
+                        if settings.clipboard_sync {
+                            clipboard.set(text);
+                        }
+                    }
                     ReceiverEvent::NotifyActions { fp, id, can_reply } => {
                         state.lock().unwrap().notes.set_can_reply(fp, &id, can_reply);
                     }
@@ -647,6 +663,11 @@ async fn run(
                         server.send_to(fp, ControlMsg::FindPhone { on });
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.finding = on;
+                        }
+                    }
+                    HubCmd::ClipboardOut(text) => {
+                        if settings.clipboard_sync {
+                            server.broadcast(ControlMsg::Clipboard { text });
                         }
                     }
                     HubCmd::ClearHistory => {

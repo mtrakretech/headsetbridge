@@ -70,6 +70,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Clipboard reads are allowed only with focus (Android 10+).
+        if (hasFocus) CoreBridge.sendClipboardIfNew(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleStartExtra(intent)

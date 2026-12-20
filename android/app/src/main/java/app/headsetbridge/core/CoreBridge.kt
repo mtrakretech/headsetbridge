@@ -178,6 +178,17 @@ object CoreBridge {
                 notifyActions?.reply(id, text)
             }
 
+            override fun onClipboard(text: String) {
+                if (!settings.clipboardSync.value) return
+                lastClip = text
+                scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    runCatching {
+                        appContext.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("From PC", text))
+                    }
+                }
+            }
+
             override fun onFindPhone(on: Boolean) {
                 FindPhone.set(appContext, on)
             }
@@ -331,6 +342,22 @@ object CoreBridge {
         if (!::sender.isInitialized) return
         sender.notify(id, app, title, text, call)
         if (canReply) sender.notifyActions(id, true)
+    }
+
+    @Volatile private var lastClip: String? = null
+
+    /**
+     * Sends the phone's clipboard text to the PC if it changed. Android lets apps read the
+     * clipboard only while on screen, so this runs when HeadsetBridge comes to the front.
+     */
+    fun sendClipboardIfNew(ctx: Context) {
+        if (!settings.clipboardSync.value || !::sender.isInitialized) return
+        val text = runCatching {
+            ctx.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        }.getOrNull()
+        if (text.isNullOrEmpty() || text == lastClip) return
+        lastClip = text
+        sender.clipboard(text)
     }
 
     /** Pauses (or resumes) whatever the phone is playing: the notification's Pause/Play button. */

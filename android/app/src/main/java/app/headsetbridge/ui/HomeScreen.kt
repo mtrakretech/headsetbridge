@@ -290,6 +290,7 @@ private fun SettingsTab() {
     val privacy by s.privacyMode.collectAsStateWithLifecycle()
     val silenceAll by s.silenceAll.collectAsStateWithLifecycle()
     val forward by s.forwardNotifications.collectAsStateWithLifecycle()
+    val clip by s.clipboardSync.collectAsStateWithLifecycle()
     val pauseOnPc by s.pauseWhenPcPlays.collectAsStateWithLifecycle()
     val autoConnect by s.autoConnect.collectAsStateWithLifecycle()
     val pausePc by s.pausePcWhilePlaying.collectAsStateWithLifecycle()
@@ -306,6 +307,14 @@ private fun SettingsTab() {
     PermissionsSection(resumes)
 
     UpdatesSection()
+
+    Section("Extras") {
+        ToggleRow(
+            "Clipboard sync",
+            "Text copied on the PC can be pasted here. Text you copy here goes to the PC when you open HeadsetBridge (Android allows reading the clipboard only then).",
+            clip,
+        ) { s.setClipboardSync(it) }
+    }
 
     Section("Silence the phone") {
         ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }

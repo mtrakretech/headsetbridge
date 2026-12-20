@@ -79,6 +79,8 @@ pub struct Settings {
     pub low_battery_warn: u8,
     /// The keyboard's media keys control the phone's player (Linux: shown as a media player).
     pub media_keys: bool,
+    /// Copy on one device, paste on the other (text). Off unless turned on.
+    pub clipboard_sync: bool,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -129,6 +131,7 @@ impl Default for Settings {
             sound_per_phone: HashMap::new(),
             low_battery_warn: 15,
             media_keys: true,
+            clipboard_sync: false,
         }
     }
 }

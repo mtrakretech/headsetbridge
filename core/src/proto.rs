@@ -193,13 +193,21 @@ pub enum ControlMsg {
     FindPhone {
         on: bool,
     },
+    /// Either way: the sender's clipboard now holds this text (clipboard sync).
+    Clipboard {
+        text: String,
+    },
 }
 
 impl ControlMsg {
     /// The feature level a peer needs to understand this message.
     pub fn needs(&self) -> u32 {
         match self {
-            ControlMsg::DismissNotify { .. } | ControlMsg::ReplyNotify { .. } | ControlMsg::NotifyActions { .. } | ControlMsg::FindPhone { .. } => 1,
+            ControlMsg::DismissNotify { .. }
+            | ControlMsg::ReplyNotify { .. }
+            | ControlMsg::NotifyActions { .. }
+            | ControlMsg::FindPhone { .. }
+            | ControlMsg::Clipboard { .. } => 1,
             _ => 0,
         }
     }

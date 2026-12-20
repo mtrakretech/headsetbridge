@@ -33,6 +33,9 @@ class AppSettings(context: Context) {
     private val _forward = MutableStateFlow(prefs.getBoolean(FORWARD, true))
     /** Send phone notifications and incoming calls to the PC. */
     val forwardNotifications: StateFlow<Boolean> = _forward
+    private val _clipboard = MutableStateFlow(prefs.getBoolean(CLIPBOARD, false))
+    /** Clipboard sync with the PC (text). Off unless turned on. */
+    val clipboardSync: StateFlow<Boolean> = _clipboard
     private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, true))
     /** While streaming, also silence notification, ringtone and system sounds on the phone. */
     val silenceAll: StateFlow<Boolean> = _silenceAll
@@ -62,6 +65,7 @@ class AppSettings(context: Context) {
     fun setRemoteMuted(v: Boolean) { _muted.value = v; prefs.edit().putBoolean(MUTED, v).apply() }
     fun setLatencyMode(m: LatencyMode) { _mode.value = m; prefs.edit().putString(MODE, m.name).apply() }
     fun setForwardNotifications(v: Boolean) { _forward.value = v; prefs.edit().putBoolean(FORWARD, v).apply() }
+    fun setClipboardSync(v: Boolean) { _clipboard.value = v; prefs.edit().putBoolean(CLIPBOARD, v).apply() }
     fun setSilenceAll(v: Boolean) { _silenceAll.value = v; prefs.edit().putBoolean(SILENCE_ALL, v).apply() }
     fun setPcAudio(v: Boolean) { _pcAudio.value = v; prefs.edit().putBoolean(PC_AUDIO, v).apply() }
     private val _checkUpdates = MutableStateFlow(prefs.getBoolean(CHECK_UPDATES, true))
@@ -86,6 +90,7 @@ class AppSettings(context: Context) {
         const val MUTED = "remote_muted"
         const val MODE = "latency_mode"
         const val FORWARD = "forward_notifications"
+        const val CLIPBOARD = "clipboard_sync"
         const val SILENCE_ALL = "silence_all"
         const val PC_AUDIO = "pc_audio"
         const val LOOK = "look"

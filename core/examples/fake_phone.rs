@@ -24,6 +24,9 @@ async fn main() {
     sup.start_stream(cfg);
     // A track on "the phone's player", so the PC's media controls have something to show.
     sup.send_sticky(hb_core::proto::ControlMsg::NowPlaying { app: "Music".into(), title: "Test tone".into(), artist: "Fake phone".into(), playing: true });
+    if std::env::var_os("HB_FAKE_CLIP").is_some() {
+        sup.send_sticky(hb_core::proto::ControlMsg::Clipboard { text: "copied on the fake phone".into() });
+    }
     // Print what the PC asks of the phone (media keys, clear, reply, find).
     if let Some(mut inbox) = sup.take_inbox() {
         tokio::spawn(async move {

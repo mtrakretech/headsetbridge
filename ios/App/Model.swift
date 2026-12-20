@@ -374,6 +374,8 @@ private final class Listener: HbListener, @unchecked Sendable {
     // iOS gives apps no access to other apps' notifications, so there is nothing to clear or answer.
     func onDismissNotify(id: String) {}
     func onReplyNotify(id: String, text: String) {}
+    // While streaming only the broadcast extension runs, and it can't use the pasteboard.
+    func onClipboard(text: String) {}
     /// "Find my phone": a time-sensitive alert with sound (iOS doesn't let apps ring through silent mode).
     func onFindPhone(on: Bool) {
         let center = UNUserNotificationCenter.current()

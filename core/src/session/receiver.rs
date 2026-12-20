@@ -40,6 +40,11 @@ pub enum ReceiverEvent {
         fp: Fingerprint,
     },
     /// A paired phone connected (whether or not it streams). `conn` matches `PhoneOffline`.
+    /// The phone copied text (clipboard sync).
+    Clipboard {
+        fp: Fingerprint,
+        text: String,
+    },
     /// What can be done with a phone notification from the PC (reply).
     NotifyActions {
         fp: Fingerprint,
@@ -353,6 +358,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::Notify { id, app, title, text, call }) => {
                     let _ = inner.events.send(ReceiverEvent::Notify { fp, id, app, title, text, call }).await;
+                }
+                Some(ControlMsg::Clipboard { text }) => {
+                    let _ = inner.events.send(ReceiverEvent::Clipboard { fp, text }).await;
                 }
                 Some(ControlMsg::NotifyActions { id, can_reply }) => {
                     let _ = inner.events.send(ReceiverEvent::NotifyActions { fp, id, can_reply }).await;

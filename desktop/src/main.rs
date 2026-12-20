@@ -8,6 +8,7 @@ mod app;
 mod autostart;
 #[cfg(not(windows))]
 mod chrome;
+mod clipboard;
 mod discovery;
 mod drift;
 mod dsp;
