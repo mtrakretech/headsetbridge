@@ -205,6 +205,8 @@ private fun StreamTab(onStartStreaming: () -> Unit, onStopStreaming: () -> Unit)
         onToggle = { if (streaming) onStopStreaming() else onStartStreaming() },
     )
 
+    QuickTiles(privacy, silenceAll, s.pausePcWhilePlaying.collectAsStateWithLifecycle().value)
+
     AnimatedVisibility(connected, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Section("Volume on $displayName") {
@@ -320,10 +322,8 @@ private fun SettingsTab() {
     val listenerOk = remember(resumes) { Perms.notificationAccess(ctx) }
     val dndOk = remember(resumes) { Perms.dndAccess(ctx) }
 
-    PermissionsSection(resumes)
-
-    UpdatesSection()
-
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    androidx.activity.compose.BackHandler(page != null) { page = null }
     val offer by s.offerStream.collectAsStateWithLifecycle()
     val away by s.stopWhenAway.collectAsStateWithLifecycle()
     val backupMsg = remember { mutableStateOf<String?>(null) }
@@ -333,133 +333,158 @@ private fun SettingsTab() {
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) backupMsg.value = app.headsetbridge.core.Backup.restore(ctx, uri).exceptionOrNull()?.let { "Couldn't restore: ${it.message}" }
     }
-    Section("Backup") {
-        Text(
-            "One file with your settings, the paired PC and this phone's identity, so the PC still knows this phone after a reinstall. Keep it private.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Hb.Muted,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { saveBackup.launch("HeadsetBridge phone backup.json") }) { Text("Back up…") }
-            OutlinedButton(onClick = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Restore…") }
+    val open = page
+    if (open == null) {
+        PermissionsSection(resumes)
+        SettingsMenu { page = it }
+        return
+    }
+    PageHeader(open) { page = null }
+    when (open) {
+        SettingsPage.Streaming -> {
+        Section("Latency") {
+            val modes = listOf(LatencyMode.LOW to "Low", LatencyMode.BALANCED to "Balanced", LatencyMode.STABLE to "Stable")
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                modes.forEachIndexed { i, (m, label) ->
+                    SegmentedButton(
+                        selected = mode == m,
+                        onClick = { s.setLatencyMode(m) },
+                        enabled = !streaming,
+                        shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                        colors = SegmentedButtonDefaults.colors(activeContainerColor = Hb.Accent1, activeContentColor = Hb.OnAccent, inactiveContainerColor = Hb.SurfaceHi),
+                    ) { Text(label) }
+                }
+            }
+            Text(
+                when (mode) {
+                    LatencyMode.LOW -> "Fastest. Best on strong Wi-Fi or USB."
+                    LatencyMode.BALANCED -> "Smooth on most home Wi-Fi."
+                    LatencyMode.STABLE -> "Extra buffer for weak or busy networks."
+                } + if (streaming) " Stop streaming to change." else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = Hb.Muted,
+            )
         }
-        backupMsg.value?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Hb.Muted) }
-    }
 
-    Section("Automatic") {
-        ToggleRow(
-            "Offer to stream when the PC is in reach",
-            "A notification with a Stream button when this phone connects to your PC (Android asks before every start, so it can't start on its own).",
-            offer,
-        ) { s.setOfferStream(it) }
-        ToggleRow(
-            "Stop when the PC is gone",
-            "Stops streaming after the PC has been out of reach for ${app.headsetbridge.core.AutoRules.AWAY_MINUTES} minutes, to save battery.",
-            away,
-        ) { s.setStopWhenAway(it) }
-    }
-
-    val filesOn by s.fileSharing.collectAsStateWithLifecycle()
-    Section("Extras") {
-        ToggleRow(
-            "File sharing",
-            "Send files to the PC and receive files from it. Shown in the Share tab.",
-            filesOn,
-        ) { s.setFileSharing(it) }
-        ToggleRow(
-            "Clipboard sync",
-            "Text copied on the PC can be pasted here. Text you copy here goes to the PC when you open HeadsetBridge (Android allows reading the clipboard only then).",
-            clip,
-        ) { s.setClipboardSync(it) }
-        ToggleRow(
-            "Texts from the PC",
-            "Your PC can send SMS through this phone (normal SMS charges apply). Only the paired PC can.",
-            smsOn,
-        ) { on ->
-            if (on && !app.headsetbridge.core.Sms.permitted(ctx)) smsPerm.launch(android.Manifest.permission.SEND_SMS) else s.setSmsFromPc(on)
+        Section("Smart pause") {
+            ToggleRow("Pause the PC when the phone plays", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
+            ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
+            ToggleRow("Connect automatically", "Connects to your paired PC when the app opens and finds it again if its address changes.", autoConnect) { s.setAutoConnect(it) }
+            val autoStream by s.autoStream.collectAsStateWithLifecycle()
+            ToggleRow("Start streaming when the app opens", "Sends the phone's sound as soon as the PC is connected. Android asks you to confirm capture each time.", autoStream) { s.setAutoStream(it) }
         }
-    }
 
-    Section("Silence the phone") {
-        ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }
-        ToggleRow(
-            "Notification sounds on PC",
-            "While streaming, notification, ringtone and system sounds stay off on the phone and your PC plays a chime or ring in the headset instead. Alarms always ring.",
-            silenceAll,
-        ) { s.setSilenceAll(it) }
-        val stuck by CoreBridge.silenceStuck.collectAsStateWithLifecycle()
-        if (silenceAll && (!dndOk || stuck)) {
-            PermissionRow(
-                "Allow Do Not Disturb access",
-                if (stuck) "Your phone refused to mute the ringtone. Allow this, then start streaming again." else "Your phone needs it to turn the ringtone and notification sounds down.",
-            ) { Perms.openDndAccess(ctx) }
         }
-    }
-
-    Section("Notifications & calls") {
-        ToggleRow("Send to the PC", "Messages and incoming calls show on the PC and chime or ring in the headset.", forward) { s.setForwardNotifications(it) }
-        if (!listenerOk && forward) {
-            PermissionRow("Allow notification access", "Needed to forward notifications, calls and what's playing.") { Perms.openNotificationAccess(ctx) }
-        }
-    }
-
-    Section("Smart pause") {
-        ToggleRow("Pause the PC when the phone plays", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
-        ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
-        ToggleRow("Connect automatically", "Connects to your paired PC when the app opens and finds it again if its address changes.", autoConnect) { s.setAutoConnect(it) }
-        val autoStream by s.autoStream.collectAsStateWithLifecycle()
-        ToggleRow("Start streaming when the app opens", "Sends the phone's sound as soon as the PC is connected. Android asks you to confirm capture each time.", autoStream) { s.setAutoStream(it) }
-    }
-
-    Section("Sound animation") {
-        val wave by s.waveStyle.collectAsStateWithLifecycle()
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WaveStyle.entries.forEach { w ->
-                Box(
-                    Modifier.clip(RoundedCornerShape(50)).background(if (wave == w) Hb.Accent1 else Hb.SurfaceHi)
-                        .clickable { s.setWaveStyle(w) }.padding(horizontal = 14.dp, vertical = 8.dp),
-                ) { Text(w.label, color = if (wave == w) Hb.OnAccent else Hb.Text) }
+        SettingsPage.Sound -> {
+        Section("Silence the phone") {
+            ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }
+            ToggleRow(
+                "Notification sounds on PC",
+                "While streaming, notification, ringtone and system sounds stay off on the phone and your PC plays a chime or ring in the headset instead. Alarms always ring.",
+                silenceAll,
+            ) { s.setSilenceAll(it) }
+            val stuck by CoreBridge.silenceStuck.collectAsStateWithLifecycle()
+            if (silenceAll && (!dndOk || stuck)) {
+                PermissionRow(
+                    "Allow Do Not Disturb access",
+                    if (stuck) "Your phone refused to mute the ringtone. Allow this, then start streaming again." else "Your phone needs it to turn the ringtone and notification sounds down.",
+                ) { Perms.openDndAccess(ctx) }
             }
         }
-        var t by remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(Unit) { while (true) androidx.compose.runtime.withFrameMillis { t = it / 1000f } }
-        SoundWave(level = 0.55f + 0.4f * kotlin.math.sin(t * 1.7f), style = wave)
-    }
 
-    Section("Latency") {
-        val modes = listOf(LatencyMode.LOW to "Low", LatencyMode.BALANCED to "Balanced", LatencyMode.STABLE to "Stable")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            modes.forEachIndexed { i, (m, label) ->
-                SegmentedButton(
-                    selected = mode == m,
-                    onClick = { s.setLatencyMode(m) },
-                    enabled = !streaming,
-                    shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                    colors = SegmentedButtonDefaults.colors(activeContainerColor = Hb.Accent1, activeContentColor = Hb.OnAccent, inactiveContainerColor = Hb.SurfaceHi),
-                ) { Text(label) }
+        Section("Sound animation") {
+            val wave by s.waveStyle.collectAsStateWithLifecycle()
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WaveStyle.entries.forEach { w ->
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).background(if (wave == w) Hb.Accent1 else Hb.SurfaceHi)
+                            .clickable { s.setWaveStyle(w) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) { Text(w.label, color = if (wave == w) Hb.OnAccent else Hb.Text) }
+                }
+            }
+            var t by remember { mutableFloatStateOf(0f) }
+            LaunchedEffect(Unit) { while (true) androidx.compose.runtime.withFrameMillis { t = it / 1000f } }
+            SoundWave(level = 0.55f + 0.4f * kotlin.math.sin(t * 1.7f), style = wave)
+        }
+
+        }
+        SettingsPage.Notifications -> {
+        Section("Notifications & calls") {
+            ToggleRow("Send to the PC", "Messages and incoming calls show on the PC and chime or ring in the headset.", forward) { s.setForwardNotifications(it) }
+            if (!listenerOk && forward) {
+                PermissionRow("Allow notification access", "Needed to forward notifications, calls and what's playing.") { Perms.openNotificationAccess(ctx) }
             }
         }
+
+        }
+        SettingsPage.Share -> {
+        val filesOn by s.fileSharing.collectAsStateWithLifecycle()
+        Section("Share & sync") {
+            ToggleRow(
+                "File sharing",
+                "Send files to the PC and receive files from it. Shown in the Share tab.",
+                filesOn,
+            ) { s.setFileSharing(it) }
+            ToggleRow(
+                "Clipboard sync",
+                "Text copied on the PC can be pasted here. Text you copy here goes to the PC when you open HeadsetBridge (Android allows reading the clipboard only then).",
+                clip,
+            ) { s.setClipboardSync(it) }
+            ToggleRow(
+                "Texts from the PC",
+                "Your PC can send SMS through this phone (normal SMS charges apply). Only the paired PC can.",
+                smsOn,
+            ) { on ->
+                if (on && !app.headsetbridge.core.Sms.permitted(ctx)) smsPerm.launch(android.Manifest.permission.SEND_SMS) else s.setSmsFromPc(on)
+            }
+        }
+
+        }
+        SettingsPage.Automatic -> {
+        Section("Automatic") {
+            ToggleRow(
+                "Offer to stream when the PC is in reach",
+                "A notification with a Stream button when this phone connects to your PC (Android asks before every start, so it can't start on its own).",
+                offer,
+            ) { s.setOfferStream(it) }
+            ToggleRow(
+                "Stop when the PC is gone",
+                "Stops streaming after the PC has been out of reach for ${app.headsetbridge.core.AutoRules.AWAY_MINUTES} minutes, to save battery.",
+                away,
+            ) { s.setStopWhenAway(it) }
+        }
+
+        }
+        SettingsPage.Appearance -> AppearanceSection()
+        SettingsPage.Backup -> {
+        Section("Backup") {
+            Text(
+                "One file with your settings, the paired PC and this phone's identity, so the PC still knows this phone after a reinstall. Keep it private.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Hb.Muted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { saveBackup.launch("HeadsetBridge phone backup.json") }) { Text("Back up…") }
+                OutlinedButton(onClick = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Restore…") }
+            }
+            backupMsg.value?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Hb.Muted) }
+        }
+
+        }
+        SettingsPage.Advanced -> {
+            Advanced(streaming)
         Text(
-            when (mode) {
-                LatencyMode.LOW -> "Fastest. Best on strong Wi-Fi or USB."
-                LatencyMode.BALANCED -> "Smooth on most home Wi-Fi."
-                LatencyMode.STABLE -> "Extra buffer for weak or busy networks."
-            } + if (streaming) " Stop streaming to change." else "",
+            "Android doesn't let apps capture notification and ringtone sound, so HeadsetBridge sends them as alerts and the PC plays its own chime or ring in your headset.",
             style = MaterialTheme.typography.bodySmall,
             color = Hb.Muted,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
         )
+        }
+        SettingsPage.About -> {
+            AboutSection()
+            UpdatesSection()
+        }
     }
-
-    AppearanceSection()
-
-    Advanced(streaming)
-
-    Text(
-        "Android doesn't let apps capture notification and ringtone sound, so HeadsetBridge sends them as alerts and the PC plays its own chime or ring in your headset.",
-        style = MaterialTheme.typography.bodySmall,
-        color = Hb.Muted,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
 }
 
 /** Every permission the app uses, with its state and a button to grant it. */
@@ -534,7 +559,6 @@ private fun HeroCard(
                 state is ConnState.Rejected -> "The PC said no" to "Pick the PC again below to retry pairing."
                 else -> "Choose your PC" to "Pick it from the list below — it appears when HeadsetBridge runs on it."
             }
-            if (streaming && connected) SoundWave(level = if (muted) 0f else level)
             Text(title, style = MaterialTheme.typography.headlineSmall, color = Hb.Text, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, style = MaterialTheme.typography.bodyMedium, color = Hb.Muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             if (state is ConnState.AwaitingApproval) {
@@ -677,13 +701,31 @@ private fun BigButton(streaming: Boolean, enabled: Boolean, level: Float, onClic
     val lvl by animateFloatAsState(level.coerceIn(0f, 1f), tween(90), label = "lvl")
     val press by animateFloatAsState(if (streaming) 1f + lvl * 0.08f else 1f, tween(120, easing = FastOutSlowInEasing), label = "scale")
     val fill by animateColorAsState(if (enabled) Hb.Accent1 else Hb.SurfaceHi, label = "fill")
-    Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val r0 = size.minDimension / 2f * 0.62f
             if (streaming) {
                 for (k in 0 until 3) {
                     val p = (phase + k / 3f) % 1f
-                    drawCircle(Hb.Accent2.copy(alpha = (1f - p) * (0.25f + lvl * 0.5f)), radius = r0 + p * size.minDimension * 0.2f, style = Stroke(width = 3.dp.toPx()))
+                    drawCircle(Hb.Accent2.copy(alpha = (1f - p) * (0.18f + lvl * 0.35f)), radius = r0 + p * size.minDimension * 0.2f, style = Stroke(width = 2.dp.toPx()))
+                }
+                // Radial spectrum: 48 bars around the button that move with the sound.
+                val n = 48
+                val c = center
+                val base = r0 + 10.dp.toPx()
+                val t = phase * 2f * Math.PI.toFloat()
+                for (k in 0 until n) {
+                    val a = k * 2f * Math.PI.toFloat() / n
+                    val wob = 0.5f + 0.5f * kotlin.math.sin(a * 3f + t * 2f) * kotlin.math.cos(a * 5f - t * 3f)
+                    val len = 3.dp.toPx() + size.minDimension * 0.13f * lvl * (0.35f + 0.65f * wob)
+                    val dx = kotlin.math.cos(a); val dy = kotlin.math.sin(a)
+                    drawLine(
+                        androidx.compose.ui.graphics.lerp(Hb.Accent1, Hb.Accent2, (kotlin.math.sin(a) + 1f) / 2f),
+                        Offset(c.x + dx * base, c.y + dy * base),
+                        Offset(c.x + dx * (base + len), c.y + dy * (base + len)),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
                 }
             } else if (enabled) {
                 drawCircle(Hb.Accent1.copy(alpha = 0.25f), radius = r0 + 14.dp.toPx(), style = Stroke(width = 2.dp.toPx()))
@@ -1034,4 +1076,31 @@ fun UpdateReadyPrompt() {
         },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("Later") } },
     )
+}
+
+
+/** One-tap switches for what people change most while listening. */
+@Composable
+private fun QuickTiles(silent: Boolean, pcSounds: Boolean, pausePc: Boolean) {
+    val s = CoreBridge.settings
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        QuickTile("Silent phone", silent, Modifier.weight(1f)) { s.setPrivacyMode(!silent) }
+        QuickTile("PC sounds", pcSounds, Modifier.weight(1f)) { s.setSilenceAll(!pcSounds) }
+        QuickTile("Pause PC", pausePc, Modifier.weight(1f)) { CoreBridge.setPausePcWhilePlaying(!pausePc) }
+    }
+}
+
+@Composable
+private fun QuickTile(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (on) Hb.Accent1.copy(alpha = 0.18f) else Hb.Surface, label = "tile")
+    val fg by animateColorAsState(if (on) Hb.Accent1 else Hb.Muted, label = "tileFg")
+    Column(
+        modifier.clip(RoundedCornerShape(Hb.radius * 1.4f)).background(bg)
+            .border(1.dp, if (on) Hb.Accent1.copy(alpha = 0.5f) else Hb.Outline, RoundedCornerShape(Hb.radius * 1.4f))
+            .clickable(onClick = onClick).padding(vertical = 14.dp, horizontal = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(if (on) "On" else "Off", style = MaterialTheme.typography.labelMedium, color = fg, fontWeight = FontWeight.Bold)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = Hb.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }

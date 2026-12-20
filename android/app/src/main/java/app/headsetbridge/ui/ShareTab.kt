@@ -28,8 +28,9 @@ internal fun ShareTab() {
 
     if (files) FilesSection(name)
 
-    if (clip) Section("Clipboard") {
-        ToggleRow("Clipboard sync", "Copy on one, paste on the other (text).", true) { s.setClipboardSync(it) }
+    Section("Clipboard") {
+        ToggleRow("Clipboard sync", "Copy on one, paste on the other (text).", clip) { s.setClipboardSync(it) }
+        if (clip) {
         val last by CoreBridge.lastClipShown.collectAsStateWithLifecycle()
         Text(
             last?.let { "Last synced: ${it.take(120)}" } ?: "Nothing synced yet. Text copied on $name arrives here at once; text you copy here goes to the PC when you open HeadsetBridge.",
@@ -39,10 +40,11 @@ internal fun ShareTab() {
             overflow = TextOverflow.Ellipsis,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { CoreBridge.sendClipboardIfNew(ctx) }) { Text("Send clipboard now") }
+            OutlinedButton(onClick = { CoreBridge.sendClipboardIfNew(ctx) }) { Text("Send now") }
             OutlinedButton(onClick = {
                 ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", ""))
-            }) { Text("Clear clipboard") }
+            }) { Text("Clear") }
+        }
         }
     }
 
