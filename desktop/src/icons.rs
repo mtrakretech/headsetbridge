@@ -73,6 +73,12 @@ thread_local! {
     static CACHE: RefCell<HashMap<(Icon, u32), Option<TextureHandle>>> = RefCell::new(HashMap::new());
 }
 
+/// Forgets every cached texture. Call when a new window (a new egui context) opens:
+/// textures from a closed window are gone, and drawing them shows nothing.
+pub fn reset() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
 /// Paints `icon` centred in `rect`, sized to fit it.
 pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let ppp = p.pixels_per_point();

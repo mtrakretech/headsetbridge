@@ -66,6 +66,12 @@ pub enum Upd {
 
 pub type UpdState = Arc<std::sync::Mutex<Upd>>;
 
+/// The first window size for a monitor of size `m`: the default, shrunk to fit small screens
+/// (kept well under full size so window managers don't auto-maximize it).
+fn want_size(m: egui::Vec2) -> egui::Vec2 {
+    egui::vec2(DEFAULT_SIZE.0.min(m.x * 0.8), DEFAULT_SIZE.1.min(m.y * 0.8))
+}
+
 pub fn new_update_state() -> UpdState {
     Arc::new(std::sync::Mutex::new(Upd::Idle))
 }
@@ -188,6 +194,7 @@ impl App {
         // Zoom is ours (saved, and shared with the slider in Appearance), not egui's own.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         theme::apply(&cc.egui_ctx);
+        crate::icons::reset();
         let autostart = crate::autostart::autostart_dir().is_some_and(|d| crate::autostart::is_enabled(&d));
         let page = match std::env::args().find_map(|a| a.strip_prefix("--page=").map(str::to_string)).as_deref() {
             Some("phones") => Page::Phones,
@@ -277,7 +284,12 @@ impl App {
             && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
         {
             self.fitted = true;
-            let want = egui::vec2(DEFAULT_SIZE.0.min(m.x * 0.92), DEFAULT_SIZE.1.min(m.y * 0.86));
+            // Some desktops (GNOME) maximize a new window that is nearly screen-sized; we never
+            // ask for that, so undo it and use the fitted size instead.
+            if ctx.input(|i| i.viewport().maximized).unwrap_or(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            let want = want_size(m);
             let have = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size() * ctx.zoom_factor());
             if have.is_some_and(|h| h.x > want.x + 1.0 || h.y > want.y + 1.0) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want / ctx.zoom_factor()));

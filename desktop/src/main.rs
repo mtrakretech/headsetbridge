@@ -113,7 +113,9 @@ fn main() {
         let ok = tray_ok.clone();
         rt.spawn(async move {
             use ksni::TrayMethods;
-            match tray.spawn().await {
+            // At login the tray host (GNOME's AppIndicator, KDE's panel) often starts after us;
+            // assume it will come, so ksni registers as soon as it appears instead of failing.
+            match tray.assume_sni_available(true).spawn().await {
                 Ok(handle) => {
                     ok.store(true, Ordering::Relaxed);
                     // Refresh tooltip/menu state now and then.
