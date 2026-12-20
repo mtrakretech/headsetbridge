@@ -40,15 +40,16 @@ impl Tray {
         self.send(HubCmd::Settings(s));
     }
 
-    fn phone_menu(&self, fp: Fingerprint, name: &str, muted: bool, sharing: bool, volume: f32, finding: Option<bool>) -> ksni::MenuItem<Self> {
+    fn phone_menu(&self, row: Row) -> ksni::MenuItem<Self> {
         use ksni::menu::*;
+        let Row { fp, name, muted, sharing, volume, finding, recording } = row;
         let presets = RadioGroup {
             selected: nearest_preset(volume),
             select: Box::new(move |t: &mut Self, i| t.send(HubCmd::SetVolume(fp, VOLUME_PRESETS[i]))),
             options: VOLUME_PRESETS.iter().map(|v| RadioItem { label: format!("Volume {}%", (v * 100.0).round()), ..Default::default() }).collect(),
         };
         SubMenu {
-            label: name.to_string(),
+            label: name,
             submenu: vec![
                 CheckmarkItem {
                     label: "Mute".into(),
@@ -68,6 +69,14 @@ impl Tray {
                 presets.into(),
             ]
             .into_iter()
+            .chain(recording.map(|on| {
+                StandardItem {
+                    label: if on { "Stop recording".into() } else { "Record to file".into() },
+                    activate: Box::new(move |t: &mut Self| t.send(HubCmd::Record(fp, !on))),
+                    ..Default::default()
+                }
+                .into()
+            }))
             .chain(finding.map(|on| {
                 StandardItem {
                     label: if on { "Stop ringing".into() } else { "Find phone".into() },
@@ -123,9 +132,17 @@ impl ksni::Tray for Tray {
                 .phones
                 .iter()
                 .filter(|(_, v)| v.online)
-                .map(|(fp, v)| (*fp, v.name.clone(), v.muted, v.receiving_pc, v.volume, (v.features >= 1).then_some(v.finding)))
+                .map(|(fp, v)| Row {
+                    fp: *fp,
+                    name: v.name.clone(),
+                    muted: v.muted,
+                    sharing: v.receiving_pc,
+                    volume: v.volume,
+                    finding: (v.features >= 1).then_some(v.finding),
+                    recording: (v.playing() || v.recording).then_some(v.recording),
+                })
                 .collect();
-            p.sort_by(|a, b| a.1.cmp(&b.1));
+            p.sort_by(|a, b| a.name.cmp(&b.name));
             (p, st.settings.clone())
         };
         let mut m: Vec<MenuItem<Self>> = vec![
@@ -135,8 +152,8 @@ impl ksni::Tray for Tray {
         if phones.is_empty() {
             m.push(StandardItem { label: "No phones connected".into(), enabled: false, ..Default::default() }.into());
         }
-        for (fp, name, muted, sharing, vol, finding) in phones {
-            m.push(self.phone_menu(fp, &name, muted, sharing, vol, finding));
+        for row in phones {
+            m.push(self.phone_menu(row));
         }
         m.push(MenuItem::Separator);
         m.push(
@@ -229,6 +246,19 @@ impl ksni::Tray for Tray {
         );
         m
     }
+}
+
+/// One connected phone's line in the tray menu.
+struct Row {
+    fp: Fingerprint,
+    name: String,
+    muted: bool,
+    sharing: bool,
+    volume: f32,
+    /// `None` when the phone app can't ring.
+    finding: Option<bool>,
+    /// `None` when there is nothing to record.
+    recording: Option<bool>,
 }
 
 #[cfg(test)]

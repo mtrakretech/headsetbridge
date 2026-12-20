@@ -24,6 +24,7 @@ mod pc_capture;
 mod player;
 mod rate;
 mod receiver;
+mod record;
 mod settings;
 #[cfg_attr(windows, path = "win/single.rs")]
 mod single;

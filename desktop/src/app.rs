@@ -1046,15 +1046,32 @@ impl App {
                     self.send(HubCmd::SetVolume(fp, vol));
                 }
                 ui.label(RichText::new(format!("{:.0}%", v.volume * 100.0)).color(muted()));
-                if v.features >= 1 {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if v.features >= 1 {
                         let (label, fill) = if v.finding { ("Stop ringing", WARN.gamma_multiply(0.3)) } else { ("Find phone", surface_hi()) };
                         if ui.add(egui::Button::new(label).fill(fill)).on_hover_text("Rings the phone loudly, even on silent").clicked() {
                             self.send(HubCmd::FindPhone(fp, !v.finding));
                         }
-                    });
-                }
+                    }
+                    if v.playing() || v.recording {
+                        let (label, fill) = if v.recording { ("● Stop recording", WARN.gamma_multiply(0.3)) } else { ("● Record", surface_hi()) };
+                        if ui.add(egui::Button::new(label).fill(fill)).on_hover_text("Saves this phone's sound as a WAV file in Music/HeadsetBridge").clicked()
+                        {
+                            self.send(HubCmd::Record(fp, !v.recording));
+                        }
+                    }
+                });
             });
+            if let Some(path) = v.last_recording.as_ref().filter(|_| !v.recording) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Saved: {}", path.display())).color(muted()).small());
+                    if ui.small_button("Open folder").clicked()
+                        && let Some(dir) = path.parent()
+                    {
+                        crate::record::open_folder(dir);
+                    }
+                });
+            }
             self.sound_panel(ui, fp);
         });
     }

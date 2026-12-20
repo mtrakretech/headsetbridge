@@ -73,6 +73,10 @@ pub struct PhoneView {
     pub finding: bool,
     /// The low-battery warning was shown for the current drop.
     pub battery_warned: bool,
+    /// Recording this phone's sound now.
+    pub recording: bool,
+    /// The last finished recording.
+    pub last_recording: Option<std::path::PathBuf>,
 }
 
 impl PhoneView {
@@ -94,6 +98,8 @@ impl PhoneView {
             features: 0,
             finding: false,
             battery_warned: false,
+            recording: false,
+            last_recording: None,
         }
     }
 
@@ -160,6 +166,8 @@ pub enum HubCmd {
     FindPhone(Fingerprint, bool),
     /// Forget the saved notification history.
     ClearHistory,
+    /// Start or stop recording a phone's sound to a WAV file.
+    Record(Fingerprint, bool),
     /// From the clipboard thread: the PC copied text; send it to the phones.
     ClipboardOut(String),
     /// From the media thread: the PC player's position and track length, ms.
@@ -181,6 +189,8 @@ struct PipelineHandle {
     volume: Arc<AtomicU32>,
     /// Equalizer, normalizer and output device; the pipeline picks up changes as it plays.
     sound: Arc<Mutex<crate::dsp::SoundSettings>>,
+    /// Recording to a WAV file while true.
+    recording: Arc<AtomicBool>,
     markers: std::sync::mpsc::Sender<u64>,
     stop: Arc<AtomicBool>,
 }
@@ -665,6 +675,14 @@ async fn run(
                             v.finding = on;
                         }
                     }
+                    HubCmd::Record(fp, on) => {
+                        if let Some(p) = pipelines.get(&fp) {
+                            p.recording.store(on, Ordering::Relaxed);
+                        }
+                        if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                            v.recording = on && pipelines.contains_key(&fp);
+                        }
+                    }
                     HubCmd::ClipboardOut(text) => {
                         if settings.clipboard_sync {
                             server.broadcast(ControlMsg::Clipboard { text });
@@ -870,6 +888,19 @@ fn still_online_after(online: &mut HashMap<Fingerprint, std::collections::HashSe
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Closes a recording and tells the UI where it went.
+fn finish_recording(w: Option<crate::record::WavWriter>, state: &Arc<Mutex<HubState>>, fp: Fingerprint) {
+    let Some(w) = w else { return };
+    match w.finish() {
+        Ok(path) => {
+            if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
+                v.last_recording = Some(path);
+            }
+        }
+        Err(e) => eprintln!("recording: {e}"),
+    }
+}
+
 /// Low-battery rule: (show a warning now, warned state to keep). Warns once per drop to
 /// `limit`; charging or climbing 5 % above the limit re-arms it. `limit` 0 = off.
 fn low_battery(limit: u8, percent: u8, charging: bool, warned: bool) -> (bool, bool) {
@@ -913,7 +944,9 @@ fn spawn_pipeline(
     let stop = Arc::new(AtomicBool::new(false));
     let (marker_tx, marker_rx) = std::sync::mpsc::channel::<u64>();
     let sound = Arc::new(Mutex::new(sound));
-    let handle = PipelineHandle { conn: 0, volume: vol.clone(), sound: sound.clone(), markers: marker_tx, stop: stop.clone() };
+    let recording = Arc::new(AtomicBool::new(false));
+    let rec_flag = recording.clone();
+    let handle = PipelineHandle { conn: 0, volume: vol.clone(), sound: sound.clone(), recording, markers: marker_tx, stop: stop.clone() };
     std::thread::Builder::new()
         .name(format!("phone-{}", &fp.to_hex()[..8]))
         .spawn(move || {
@@ -926,6 +959,7 @@ fn spawn_pipeline(
                 Err(e) => return eprintln!("PipeWire: {e}"),
             };
             let mut dsp = crate::dsp::Processor::new(cfg.sample_rate, cfg.channels as usize, first);
+            let mut wav: Option<crate::record::WavWriter> = None;
             let (min_t, max_t) = jitter_bounds(mode);
             let mut jb = JitterBuffer::new(cfg.frame_ms, min_t, max_t);
             let mut dec = match OpusDecoder::new(&cfg) {
@@ -1006,6 +1040,20 @@ fn spawn_pipeline(
                     }
                     let mut out = drift.process(&pcm, *avg, jb.target_ms() as f32);
                     dsp.process(&mut out);
+                    match (rec_flag.load(Ordering::Relaxed), wav.is_some()) {
+                        (true, false) => match crate::record::WavWriter::create(&crate::record::new_path(&name), cfg.sample_rate, cfg.channels as u16) {
+                            Ok(w) => wav = Some(w),
+                            Err(e) => {
+                                eprintln!("recording: {e}");
+                                rec_flag.store(false, Ordering::Relaxed);
+                            }
+                        },
+                        (false, true) => finish_recording(wav.take(), &state, fp),
+                        _ => {}
+                    }
+                    if let Some(w) = wav.as_mut() {
+                        let _ = w.write(&out);
+                    }
                     let gain = f32::from_bits(vol.load(Ordering::Relaxed));
                     let p = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0 * gain;
                     peak = peak.max(p.min(1.0));
