@@ -367,11 +367,11 @@ private fun SettingsTab() {
         }
 
         Section("Smart pause") {
-            ToggleRow("Pause the PC when the phone plays", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
-            ToggleRow("Pause phone when the PC plays", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
-            ToggleRow("Connect automatically", "Connects to your paired PC when the app opens and finds it again if its address changes.", autoConnect) { s.setAutoConnect(it) }
+            ToggleRow("Pause PC media", "Music or videos on the PC pause while your phone's sound plays in the headset, and resume after.", pausePc) { CoreBridge.setPausePcWhilePlaying(it) }
+            ToggleRow("Pause phone media", "Start a video on the PC and the phone's music pauses until it stops.", pauseOnPc) { s.setPauseWhenPcPlays(it) }
+            ToggleRow("Auto-connect", "Connects to your paired PC when the app opens and finds it again if its address changes.", autoConnect) { s.setAutoConnect(it) }
             val autoStream by s.autoStream.collectAsStateWithLifecycle()
-            ToggleRow("Start streaming when the app opens", "Sends the phone's sound as soon as the PC is connected. Android asks you to confirm capture each time.", autoStream) { s.setAutoStream(it) }
+            ToggleRow("Stream on open", "Sends the phone's sound as soon as the PC is connected. Android asks you to confirm capture each time.", autoStream) { s.setAutoStream(it) }
         }
 
         }
@@ -379,7 +379,7 @@ private fun SettingsTab() {
         Section("Silence the phone") {
             ToggleRow("Silent phone", "Media plays only on the PC while streaming.", privacy) { s.setPrivacyMode(it) }
             ToggleRow(
-                "Notification sounds on PC",
+                "Sounds on PC",
                 "While streaming, notification, ringtone and system sounds stay off on the phone and your PC plays a chime or ring in the headset instead. Alarms always ring.",
                 silenceAll,
             ) { s.setSilenceAll(it) }
@@ -443,19 +443,22 @@ private fun SettingsTab() {
         SettingsPage.Automatic -> {
         Section("Automatic") {
             ToggleRow(
-                "Offer to stream when the PC is in reach",
+                "Offer to stream",
                 "A notification with a Stream button when this phone connects to your PC (Android asks before every start, so it can't start on its own).",
                 offer,
             ) { s.setOfferStream(it) }
             ToggleRow(
-                "Stop when the PC is gone",
+                "Stop when away",
                 "Stops streaming after the PC has been out of reach for ${app.headsetbridge.core.AutoRules.AWAY_MINUTES} minutes, to save battery.",
                 away,
             ) { s.setStopWhenAway(it) }
         }
 
         }
-        SettingsPage.Appearance -> AppearanceSection()
+        SettingsPage.Appearance -> {
+            AppIconSection()
+            AppearanceSection()
+        }
         SettingsPage.Backup -> {
         Section("Backup") {
             Text(
@@ -517,13 +520,10 @@ private fun PermissionRow(title: String, help: String, onGrant: () -> Unit) {
 
 @Composable
 private fun Header() {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        androidx.compose.foundation.Image(painterResource(R.drawable.app_logo), null, modifier = Modifier.size(44.dp))
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text("HeadsetBridge", style = MaterialTheme.typography.titleLarge)
-            Text(CoreBridge.deviceName, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
-        }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        HeaderIcon()
+        Spacer(Modifier.width(10.dp))
+        Text("HeadsetBridge", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -903,7 +903,7 @@ internal fun Section(title: String, content: @Composable () -> Unit) {
 internal fun ToggleRow(title: String, help: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = if (enabled) Hb.Text else Hb.Muted)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = if (enabled) Hb.Text else Hb.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(help, style = MaterialTheme.typography.bodySmall, color = Hb.Muted)
         }
         Spacer(Modifier.width(12.dp))
@@ -1047,10 +1047,10 @@ private fun UpdatesSection() {
         if (notes.isNotBlank()) {
             Text(notes.trim(), style = MaterialTheme.typography.bodySmall, color = Hb.Muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
         }
-        ToggleRow("Check for updates", "Asks GitHub for the latest release when the app opens and every 6 hours.", check) {
+        ToggleRow("Check automatically", "Asks GitHub for the latest release when the app opens and every 6 hours.", check) {
             CoreBridge.settings.setCheckUpdates(it)
         }
-        ToggleRow("Download updates automatically", "Gets and verifies a new version in the background. Android asks you before it installs.", autoDl) {
+        ToggleRow("Auto-download", "Gets and verifies a new version in the background. Android asks you before it installs.", autoDl) {
             CoreBridge.settings.setAutoDownloadUpdates(it)
         }
     }

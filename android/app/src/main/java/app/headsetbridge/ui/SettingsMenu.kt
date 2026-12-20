@@ -96,7 +96,7 @@ internal object Developer {
     const val NAME = "MTR"
     const val ROLE = "Developer of HeadsetBridge"
     /** International format, digits only (e.g. 9665XXXXXXXX). Empty hides the WhatsApp button. */
-    const val WHATSAPP = ""
+    const val WHATSAPP = "9647502156167"
     const val GITHUB = "https://github.com/mtrakretech/headsetbridge"
 }
 

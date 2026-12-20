@@ -108,6 +108,8 @@ object CoreBridge {
     fun init(context: Context) {
         if (::sender.isInitialized) return
         appContext = context.applicationContext
+        ClipHistory.init(appContext)
+        app.headsetbridge.ui.AppIcon.init(appContext)
         store = PairedPcStore(appContext)
         settings = AppSettings(appContext)
         discovery = Discovery(appContext)
@@ -192,6 +194,7 @@ object CoreBridge {
                 if (!settings.clipboardSync.value) return
                 lastClip = text
                 _lastClip.value = text
+                ClipHistory.add(text, fromPc = true)
                 scope.launch(kotlinx.coroutines.Dispatchers.Main) {
                     runCatching {
                         appContext.getSystemService(android.content.ClipboardManager::class.java)
@@ -364,6 +367,14 @@ object CoreBridge {
 
     @Volatile private var lastClip: String? = null
 
+    /** Sends chosen text to the PC's clipboard (from the clipboard manager). */
+    fun sendClipText(text: String) {
+        if (!::sender.isInitialized) return
+        lastClip = text
+        _lastClip.value = text
+        sender.clipboard(text)
+    }
+
     fun isConnected() = _state.value is ConnState.Connected
 
     private val _lastClip = MutableStateFlow<String?>(null)
@@ -389,6 +400,7 @@ object CoreBridge {
         if (text.isNullOrEmpty() || text == lastClip) return
         lastClip = text
         _lastClip.value = text
+        ClipHistory.add(text, fromPc = false)
         sender.clipboard(text)
     }
 
