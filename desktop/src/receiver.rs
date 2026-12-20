@@ -108,6 +108,16 @@ impl PhoneView {
     }
 }
 
+/// A text message sent through a phone.
+#[derive(Clone, Debug)]
+pub struct SmsOut {
+    pub id: u64,
+    pub to: String,
+    pub text: String,
+    /// None while waiting; Some("") when sent; Some(reason) when it failed.
+    pub result: Option<String>,
+}
+
 /// State the UI reads.
 #[derive(Default)]
 pub struct HubState {
@@ -136,6 +146,8 @@ pub struct HubState {
     pub ringing: Option<(Fingerprint, String)>,
     /// File transfers with phones, newest first.
     pub transfers: Vec<crate::transfer::Transfer>,
+    /// Text messages sent from this PC through a phone, newest first.
+    pub sms: Vec<SmsOut>,
 }
 
 // Commands are rare (user clicks), so the large Settings variant costs nothing that matters.
@@ -168,6 +180,8 @@ pub enum HubCmd {
     FindPhone(Fingerprint, bool),
     /// Forget the saved notification history.
     ClearHistory,
+    /// Send a text message through a phone.
+    SendSms(Fingerprint, String, String),
     /// Send these files to a phone.
     SendFiles(Fingerprint, Vec<std::path::PathBuf>),
     /// Stop a file transfer in progress.
@@ -546,6 +560,12 @@ async fn run(
                         }
                         repaint();
                     }
+                    ReceiverEvent::SmsResult { id, error, .. } => {
+                        if let Some(m) = state.lock().unwrap().sms.iter_mut().find(|m| m.id == id) {
+                            m.result = Some(error);
+                        }
+                        repaint();
+                    }
                     ReceiverEvent::Clipboard { text, .. } => {
                         if settings.clipboard_sync {
                             clipboard.set(text);
@@ -743,6 +763,24 @@ async fn run(
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.finding = on;
                         }
+                    }
+                    HubCmd::SendSms(fp, to, text) => {
+                        let id = hb_core::files::new_id();
+                        let mut st = state.lock().unwrap();
+                        st.sms.insert(0, SmsOut { id, to: to.clone(), text: text.clone(), result: None });
+                        st.sms.truncate(20);
+                        drop(st);
+                        server.send_to(fp, ControlMsg::SendSms { id, to, text });
+                        // No answer (phone gone, or an app that can't send texts): say so.
+                        let st = state.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                            if let Some(m) = st.lock().unwrap().sms.iter_mut().find(|m| m.id == id && m.result.is_none()) {
+                                m.result = Some("no answer from the phone".into());
+                            }
+                            rp();
+                        });
                     }
                     HubCmd::SendFiles(fp, paths) => {
                         let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();

@@ -33,6 +33,8 @@ enum Page {
 pub struct App {
     hub: Hub,
     page: Page,
+    /// The open text-message composer: phone, number, message.
+    sms_to: Option<(Fingerprint, String, String)>,
     lan_ips: Vec<Nic>,
     lan_checked: std::time::Instant,
     /// The window has been checked against the screen size once.
@@ -246,6 +248,7 @@ impl App {
         Self {
             hub,
             page,
+            sms_to: None,
             lan_ips: nics(),
             lan_checked: std::time::Instant::now(),
             fitted: false,
@@ -1055,6 +1058,11 @@ impl App {
                             self.send(HubCmd::FindPhone(fp, !v.finding));
                         }
                     }
+                    if v.features >= 1
+                        && ui.add(egui::Button::new("Text…").fill(surface_hi())).on_hover_text("Send a text message (SMS) through this phone").clicked()
+                    {
+                        self.sms_to = if self.sms_to.as_ref().is_some_and(|(f, _, _)| *f == fp) { None } else { Some((fp, String::new(), String::new())) };
+                    }
                     if v.features >= 1 && ui.add(egui::Button::new("Send files…").fill(surface_hi())).on_hover_text("Or drop files on this window").clicked()
                     {
                         self.pick_and_send(fp, v.name.clone());
@@ -1078,8 +1086,48 @@ impl App {
                     }
                 });
             }
+            if self.sms_to.as_ref().is_some_and(|(f, _, _)| *f == fp) {
+                self.sms_composer(ui, fp);
+            }
             self.sound_panel(ui, fp);
         });
+    }
+
+    /// Write a text message to send through the phone, and how the last ones went.
+    fn sms_composer(&mut self, ui: &mut egui::Ui, fp: Fingerprint) {
+        let Some((_, mut to, mut text)) = self.sms_to.take() else { return };
+        let (to, text) = (&mut to, &mut text);
+        let mut sent_now = false;
+        ui.add_space(8.0);
+        theme::card().fill(surface_hi()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Text message").strong());
+            ui.add(egui::TextEdit::singleline(to).hint_text("Phone number, e.g. +964 750 123 4567").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(text).hint_text("Message").desired_rows(3).desired_width(f32::INFINITY));
+            let ok = valid_number(to) && !text.trim().is_empty();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ok, egui::Button::new("Send").fill(accent())).clicked() {
+                    let (to, text) = (to.trim().to_string(), text.trim().to_string());
+                    let _ = self.hub.cmds.send(HubCmd::SendSms(fp, to, text));
+                    sent_now = true;
+                }
+                ui.label(RichText::new(format!("{} characters · the phone must allow texts from the PC", text.chars().count())).color(muted()).small());
+            });
+            let sent = self.hub.state.lock().unwrap().sms.clone();
+            for m in sent.iter().take(4) {
+                let (status, color) = match m.result.as_deref() {
+                    None => ("sending…".to_string(), muted()),
+                    Some("") => ("sent".to_string(), OK),
+                    Some(e) => (e.to_string(), WARN),
+                };
+                let preview: String = m.text.chars().take(40).collect();
+                ui.label(RichText::new(format!("To {} · \"{preview}\" · {status}", m.to)).color(color).small());
+            }
+        });
+        if sent_now {
+            text.clear();
+        }
+        self.sms_to = Some((fp, std::mem::take(to), std::mem::take(text)));
     }
 
     /// Opens the file dialog off the UI thread and sends what was chosen to the phone.
@@ -2022,5 +2070,26 @@ mod tests {
         assert_eq!(ago(now), "just now");
         assert_eq!(ago(now - Duration::from_secs(300)), "5 min ago");
         assert_eq!(ago(now - Duration::from_secs(7300)), "2 h ago");
+    }
+}
+
+/// Looks like a phone number: digits with optional +, spaces, dashes and brackets; 3–20 digits.
+fn valid_number(s: &str) -> bool {
+    let s = s.trim();
+    let digits = s.chars().filter(char::is_ascii_digit).count();
+    (3..=20).contains(&digits) && s.chars().all(|c| c.is_ascii_digit() || " +-()".contains(c)) && !s[1..].contains('+')
+}
+
+#[cfg(test)]
+mod sms_tests {
+    #[test]
+    fn numbers() {
+        assert!(super::valid_number("+964 750 123 4567"));
+        assert!(super::valid_number("(0750) 123-4567"));
+        assert!(super::valid_number("112"));
+        assert!(!super::valid_number("12"));
+        assert!(!super::valid_number("call me"));
+        assert!(!super::valid_number("+1+2345"));
+        assert!(!super::valid_number(""));
     }
 }

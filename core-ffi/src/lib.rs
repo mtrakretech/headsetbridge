@@ -120,6 +120,8 @@ pub trait HbListener: Send + Sync {
     /// A file transfer moved on. `outgoing`: phone → PC. `saved_path` is set once an incoming
     /// file is complete (in the app's own folder: move it where the user can see it);
     /// `error` once a transfer failed or was cancelled; `done == size` when sent.
+    /// The PC asks to send a text message; answer with `sms_result(id, error)`.
+    fn on_send_sms(&self, id: u64, to: String, text: String);
     #[allow(clippy::too_many_arguments)]
     fn on_file_event(&self, id: u64, outgoing: bool, name: String, done: u64, size: u64, saved_path: Option<String>, error: Option<String>);
 }
@@ -185,13 +187,22 @@ impl HbSender {
         if let Some(mut inbox) = sup.take_inbox() {
             let l = self.listener.clone();
             let mut files = hb_core::files::Incoming::new(self.files_dir.clone());
+            let cancelled = self.cancelled.clone();
             let mut names: std::collections::HashMap<u64, (String, u64)> = Default::default();
             self.rt.spawn(async move {
                 use hb_core::files::Event as F;
                 use hb_core::proto::ControlMsg as M;
                 while let Some(m) = inbox.recv().await {
                     let Some(l) = l.lock().unwrap().clone() else { continue };
-                    if let Some(e) = files.handle(&m) {
+                    if hb_core::files::is_file_msg(&m) {
+                        // The PC stopped (or refused) a file we are sending: stop sending it.
+                        if let M::FileCancel { id } = &m
+                            && !names.contains_key(id)
+                        {
+                            cancelled.lock().unwrap().insert(*id);
+                            continue;
+                        }
+                        let Some(e) = files.handle(&m) else { continue };
                         match e {
                             F::Started { id, name, size } => {
                                 names.insert(id, (name.clone(), size));
@@ -223,6 +234,7 @@ impl HbSender {
                         M::ReplyNotify { id, text } => l.on_reply_notify(id, text),
                         M::FindPhone { on } => l.on_find_phone(on),
                         M::Clipboard { text } => l.on_clipboard(text),
+                        M::SendSms { id, to, text } => l.on_send_sms(id, to, text),
                         _ => {}
                     }
                 }
@@ -365,6 +377,11 @@ impl HbSender {
             }
         });
         id
+    }
+
+    /// Tells the PC what happened to its text message `id` (empty `error` = sent).
+    pub fn sms_result(&self, id: u64, error: String) {
+        self.control(hb_core::proto::ControlMsg::SmsResult { id, error: clip(error, 300) });
     }
 
     /// Stops an outgoing transfer.

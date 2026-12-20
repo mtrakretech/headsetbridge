@@ -65,7 +65,7 @@ final class Model: NSObject, ObservableObject {
     private var lastBattery = Date.distantPast
     private var lastState: ConnState = .idle
 
-    private var sender: HbSender?
+    private(set) var sender: HbSender?
     private var browser: NetServiceBrowser?
     private var resolving: [NetService] = []
     private var timer: Timer?
@@ -376,6 +376,10 @@ private final class Listener: HbListener, @unchecked Sendable {
     func onReplyNotify(id: String, text: String) {}
     // While streaming only the broadcast extension runs, and it can't use the pasteboard.
     func onClipboard(text: String) {}
+    // iOS doesn't let apps send SMS without the user tapping Send.
+    func onSendSms(id: UInt64, to: String, text: String) {
+        Task { @MainActor in model?.sender?.smsResult(id: id, error: "iPhone can't send texts for the PC") }
+    }
     // Files need the app in front; the broadcast extension can't save them. Not offered on iOS yet.
     func onFileEvent(id: UInt64, outgoing: Bool, name: String, done: UInt64, size: UInt64, savedPath: String?, error: String?) {
         if let p = savedPath { try? FileManager.default.removeItem(atPath: p) }

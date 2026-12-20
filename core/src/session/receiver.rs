@@ -45,6 +45,12 @@ pub enum ReceiverEvent {
         fp: Fingerprint,
         msg: ControlMsg,
     },
+    /// The phone's answer to `SendSms` (`error` empty when sent).
+    SmsResult {
+        fp: Fingerprint,
+        id: u64,
+        error: String,
+    },
     /// The phone copied text (clipboard sync).
     Clipboard {
         fp: Fingerprint,
@@ -388,6 +394,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(m @ (ControlMsg::FileOffer { .. } | ControlMsg::FileChunk { .. } | ControlMsg::FileDone { .. } | ControlMsg::FileCancel { .. })) => {
                     let _ = inner.events.send(ReceiverEvent::File { fp, msg: m }).await;
+                }
+                Some(ControlMsg::SmsResult { id, error }) => {
+                    let _ = inner.events.send(ReceiverEvent::SmsResult { fp, id, error }).await;
                 }
                 Some(ControlMsg::Clipboard { text }) => {
                     let _ = inner.events.send(ReceiverEvent::Clipboard { fp, text }).await;

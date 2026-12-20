@@ -216,6 +216,17 @@ pub enum ControlMsg {
     FileCancel {
         id: u64,
     },
+    /// PC → phone: send a text message (only if the user allowed it on the phone).
+    SendSms {
+        id: u64,
+        to: String,
+        text: String,
+    },
+    /// Phone → PC: what happened to `SendSms` `id` (`error` empty when sent).
+    SmsResult {
+        id: u64,
+        error: String,
+    },
 }
 
 impl ControlMsg {
@@ -230,7 +241,9 @@ impl ControlMsg {
             | ControlMsg::FileOffer { .. }
             | ControlMsg::FileChunk { .. }
             | ControlMsg::FileDone { .. }
-            | ControlMsg::FileCancel { .. } => 1,
+            | ControlMsg::FileCancel { .. }
+            | ControlMsg::SendSms { .. }
+            | ControlMsg::SmsResult { .. } => 1,
             _ => 0,
         }
     }

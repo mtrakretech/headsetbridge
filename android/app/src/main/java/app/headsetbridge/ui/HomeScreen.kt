@@ -2,6 +2,8 @@ package app.headsetbridge.ui
 
 import kotlinx.coroutines.launch
 import app.headsetbridge.core.Playback
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -292,6 +294,8 @@ private fun SettingsTab() {
     val silenceAll by s.silenceAll.collectAsStateWithLifecycle()
     val forward by s.forwardNotifications.collectAsStateWithLifecycle()
     val clip by s.clipboardSync.collectAsStateWithLifecycle()
+    val smsOn by s.smsFromPc.collectAsStateWithLifecycle()
+    val smsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> s.setSmsFromPc(granted) }
     val pauseOnPc by s.pauseWhenPcPlays.collectAsStateWithLifecycle()
     val autoConnect by s.autoConnect.collectAsStateWithLifecycle()
     val pausePc by s.pausePcWhilePlaying.collectAsStateWithLifecycle()
@@ -315,6 +319,13 @@ private fun SettingsTab() {
             "Text copied on the PC can be pasted here. Text you copy here goes to the PC when you open HeadsetBridge (Android allows reading the clipboard only then).",
             clip,
         ) { s.setClipboardSync(it) }
+        ToggleRow(
+            "Texts from the PC",
+            "Your PC can send SMS through this phone (normal SMS charges apply). Only the paired PC can.",
+            smsOn,
+        ) { on ->
+            if (on && !app.headsetbridge.core.Sms.permitted(ctx)) smsPerm.launch(android.Manifest.permission.SEND_SMS) else s.setSmsFromPc(on)
+        }
     }
 
     Section("Silence the phone") {

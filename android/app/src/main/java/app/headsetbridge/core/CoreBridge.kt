@@ -178,6 +178,12 @@ object CoreBridge {
                 notifyActions?.reply(id, text)
             }
 
+            override fun onSendSms(id: ULong, to: String, text: String) {
+                scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    Sms.send(appContext, to, text) { err -> sender.smsResult(id, err) }
+                }
+            }
+
             override fun onFileEvent(id: ULong, outgoing: Boolean, name: String, done: ULong, size: ULong, savedPath: String?, error: String?) {
                 Files.onEvent(appContext, id, outgoing, name, done, size, savedPath, error)
             }

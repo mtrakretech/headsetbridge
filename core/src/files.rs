@@ -34,6 +34,12 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
+/// Whether `m` belongs to a file transfer (`Incoming::handle` returns None both for other
+/// messages and for chunks that need no progress report).
+pub fn is_file_msg(m: &ControlMsg) -> bool {
+    matches!(m, ControlMsg::FileOffer { .. } | ControlMsg::FileChunk { .. } | ControlMsg::FileDone { .. } | ControlMsg::FileCancel { .. })
+}
+
 /// What happened to an incoming file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {

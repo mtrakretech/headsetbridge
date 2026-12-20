@@ -502,6 +502,51 @@ async fn dismiss_reply_find_and_reply_flag_round_trip() {
     }
 }
 
+/// Text messages, clipboard and a file go across and come back as the right events.
+#[tokio::test]
+async fn sms_clipboard_and_files_round_trip() {
+    use hb_core::proto::ControlMsg;
+    let mut pc = pc_on(0, None, None).await;
+    let phone = DeviceIdentity::generate("phone").unwrap();
+    let mut s = pair(&mut pc, &phone).await;
+    let mut inbox = s.take_inbox().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let fp = phone.fingerprint();
+    pc.server.send_to(fp, ControlMsg::SendSms { id: 9, to: "+9647501234567".into(), text: "hi".into() });
+    pc.server.send_to(fp, ControlMsg::Clipboard { text: "from pc".into() });
+    // A file from the PC, through the control handle like the app does.
+    let ctl = pc.server.control_handle();
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.txt");
+    std::fs::write(&src, vec![7u8; 100_000]).unwrap();
+    hb_core::files::send_file(&src, 5, |m| ctl.send_to(fp, m)).unwrap();
+    let mut files = hb_core::files::Incoming::new(dir.path().join("in"));
+    let mut saved = None;
+    let mut others = Vec::new();
+    while saved.is_none() {
+        let m = timeout(Duration::from_secs(3), inbox.recv()).await.unwrap().unwrap();
+        if !hb_core::files::is_file_msg(&m) {
+            others.push(m);
+        } else if let Some(hb_core::files::Event::Saved { path, .. }) = files.handle(&m) {
+            saved = Some(path);
+        }
+    }
+    assert_eq!(std::fs::read(saved.unwrap()).unwrap(), vec![7u8; 100_000]);
+    assert_eq!(others, vec![ControlMsg::SendSms { id: 9, to: "+9647501234567".into(), text: "hi".into() }, ControlMsg::Clipboard { text: "from pc".into() }]);
+    s.send_control(ControlMsg::SmsResult { id: 9, error: String::new() }).unwrap();
+    s.send_control(ControlMsg::Clipboard { text: "from phone".into() }).unwrap();
+    s.send_control(ControlMsg::FileOffer { id: 1, name: "b.bin".into(), size: 1 }).unwrap();
+    let (mut sms, mut clip, mut file) = (false, false, false);
+    while !(sms && clip && file) {
+        match next_event(&mut pc).await {
+            ReceiverEvent::SmsResult { id: 9, error, .. } => sms = error.is_empty(),
+            ReceiverEvent::Clipboard { text, .. } => clip = text == "from phone",
+            ReceiverEvent::File { msg: ControlMsg::FileOffer { id: 1, .. }, .. } => file = true,
+            _ => {}
+        }
+    }
+}
+
 /// "Forget" on the PC drops the phone at once, and the phone stops instead of asking to pair again.
 #[tokio::test]
 async fn forgotten_phone_is_dropped_and_stops_retrying() {
