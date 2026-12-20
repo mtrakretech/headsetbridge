@@ -39,6 +39,12 @@ class AppSettings(context: Context) {
     private val _sms = MutableStateFlow(prefs.getBoolean(SMS_FROM_PC, false))
     /** The paired PC may send text messages through this phone. Off unless turned on. */
     val smsFromPc: StateFlow<Boolean> = _sms
+    private val _offer = MutableStateFlow(prefs.getBoolean(OFFER_STREAM, false))
+    /** Notify with a Stream button when the PC comes into reach. */
+    val offerStream: StateFlow<Boolean> = _offer
+    private val _away = MutableStateFlow(prefs.getBoolean(STOP_WHEN_AWAY, false))
+    /** Stop streaming after the PC has been gone a few minutes. */
+    val stopWhenAway: StateFlow<Boolean> = _away
     private val _silenceAll = MutableStateFlow(prefs.getBoolean(SILENCE_ALL, true))
     /** While streaming, also silence notification, ringtone and system sounds on the phone. */
     val silenceAll: StateFlow<Boolean> = _silenceAll
@@ -68,6 +74,8 @@ class AppSettings(context: Context) {
     fun setRemoteMuted(v: Boolean) { _muted.value = v; prefs.edit().putBoolean(MUTED, v).apply() }
     fun setLatencyMode(m: LatencyMode) { _mode.value = m; prefs.edit().putString(MODE, m.name).apply() }
     fun setForwardNotifications(v: Boolean) { _forward.value = v; prefs.edit().putBoolean(FORWARD, v).apply() }
+    fun setOfferStream(v: Boolean) { _offer.value = v; prefs.edit().putBoolean(OFFER_STREAM, v).apply() }
+    fun setStopWhenAway(v: Boolean) { _away.value = v; prefs.edit().putBoolean(STOP_WHEN_AWAY, v).apply() }
     fun setSmsFromPc(v: Boolean) { _sms.value = v; prefs.edit().putBoolean(SMS_FROM_PC, v).apply() }
     fun setClipboardSync(v: Boolean) { _clipboard.value = v; prefs.edit().putBoolean(CLIPBOARD, v).apply() }
     fun setSilenceAll(v: Boolean) { _silenceAll.value = v; prefs.edit().putBoolean(SILENCE_ALL, v).apply() }
@@ -96,6 +104,8 @@ class AppSettings(context: Context) {
         const val FORWARD = "forward_notifications"
         const val CLIPBOARD = "clipboard_sync"
         const val SMS_FROM_PC = "sms_from_pc"
+        const val OFFER_STREAM = "offer_stream"
+        const val STOP_WHEN_AWAY = "stop_when_away"
         const val SILENCE_ALL = "silence_all"
         const val PC_AUDIO = "pc_audio"
         const val LOOK = "look"

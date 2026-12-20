@@ -313,6 +313,21 @@ private fun SettingsTab() {
 
     UpdatesSection()
 
+    val offer by s.offerStream.collectAsStateWithLifecycle()
+    val away by s.stopWhenAway.collectAsStateWithLifecycle()
+    Section("Automatic") {
+        ToggleRow(
+            "Offer to stream when the PC is in reach",
+            "A notification with a Stream button when this phone connects to your PC (Android asks before every start, so it can't start on its own).",
+            offer,
+        ) { s.setOfferStream(it) }
+        ToggleRow(
+            "Stop when the PC is gone",
+            "Stops streaming after the PC has been out of reach for ${app.headsetbridge.core.AutoRules.AWAY_MINUTES} minutes, to save battery.",
+            away,
+        ) { s.setStopWhenAway(it) }
+    }
+
     Section("Extras") {
         ToggleRow(
             "Clipboard sync",

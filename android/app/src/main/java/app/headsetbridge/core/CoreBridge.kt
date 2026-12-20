@@ -231,6 +231,7 @@ object CoreBridge {
                 }
             }
         }
+        AutoRules.start(appContext, scope)
         // Keep home-screen widgets current.
         scope.launch {
             combine(_state, _streaming, _pcName) { a, b, c -> Triple(a, b, c) }
