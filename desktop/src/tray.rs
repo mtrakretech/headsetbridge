@@ -100,11 +100,16 @@ impl ksni::Tray for Tray {
     fn tool_tip(&self) -> ksni::ToolTip {
         let st = self.hub.state.lock().unwrap();
         let playing = st.phones.values().filter(|p| p.playing()).count();
-        let text = match playing {
+        let mut text = match playing {
             0 => "Waiting for phone audio".to_string(),
             1 => "Playing phone audio".to_string(),
             n => format!("Playing audio from {n} phones"),
         };
+        for v in st.phones.values().filter(|v| v.online) {
+            if let Some((pct, charging)) = v.battery {
+                text.push_str(&format!("\n{} · battery {pct}%{}", v.name, if charging { " (charging)" } else { "" }));
+            }
+        }
         ksni::ToolTip { title: "HeadsetBridge".into(), description: text, ..Default::default() }
     }
     fn activate(&mut self, _x: i32, _y: i32) {

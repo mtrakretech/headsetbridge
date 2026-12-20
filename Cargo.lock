@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "hb-desktop"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "chrono",
