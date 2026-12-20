@@ -74,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -315,6 +316,26 @@ private fun SettingsTab() {
 
     val offer by s.offerStream.collectAsStateWithLifecycle()
     val away by s.stopWhenAway.collectAsStateWithLifecycle()
+    val backupMsg = remember { mutableStateOf<String?>(null) }
+    val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) backupMsg.value = app.headsetbridge.core.Backup.save(ctx, uri).fold({ "Backup saved" }, { "Couldn't back up: ${it.message}" })
+    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) backupMsg.value = app.headsetbridge.core.Backup.restore(ctx, uri).exceptionOrNull()?.let { "Couldn't restore: ${it.message}" }
+    }
+    Section("Backup") {
+        Text(
+            "One file with your settings, the paired PC and this phone's identity, so the PC still knows this phone after a reinstall. Keep it private.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Hb.Muted,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { saveBackup.launch("HeadsetBridge phone backup.json") }) { Text("Back up…") }
+            OutlinedButton(onClick = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Restore…") }
+        }
+        backupMsg.value?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Hb.Muted) }
+    }
+
     Section("Automatic") {
         ToggleRow(
             "Offer to stream when the PC is in reach",
