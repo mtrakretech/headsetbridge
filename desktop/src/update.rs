@@ -130,9 +130,23 @@ pub fn should_check(enabled: bool, idle: bool, last: Option<std::time::Instant>,
     enabled && idle && last.is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY)
 }
 
+/// This app's binary on disk. Once the update has been renamed over it, Linux reports the
+/// running (old, now unlinked) file as "<path> (deleted)"; the path itself is still right.
+pub fn exe_path() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(strip_deleted(exe))
+}
+
+fn strip_deleted(p: std::path::PathBuf) -> std::path::PathBuf {
+    match p.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => std::path::PathBuf::from(s),
+        None => p,
+    }
+}
+
 /// Where a downloaded, verified update waits until the user restarts.
 fn staged_path() -> Result<std::path::PathBuf, String> {
-    Ok(std::env::current_exe().map_err(|e| e.to_string())?.with_extension("new"))
+    Ok(exe_path()?.with_extension("new"))
 }
 
 /// Downloads the release's binary and verifies it against SHA256SUMS. Nothing is replaced
@@ -165,7 +179,11 @@ pub fn download(r: &Release) -> Result<(), String> {
 
 /// Swaps the verified download in and restarts into it. Only called on the user's click.
 pub fn apply_and_restart() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe_path()?;
+    let staged = staged_path()?;
+    if !staged.exists() {
+        return Err("the downloaded update is missing; check for updates again".into());
+    }
     // Windows can't replace a running exe, but it can rename it: move it aside first.
     #[cfg(windows)]
     {
@@ -174,24 +192,23 @@ pub fn apply_and_restart() -> Result<(), String> {
         std::fs::rename(&exe, &old).map_err(|e| format!("couldn't install the update: {e}"))?;
     }
     // Renaming over a running binary is fine on Linux: this process keeps the old file.
-    std::fs::rename(staged_path()?, &exe).map_err(|e| format!("couldn't install the update: {e}"))?;
-    restart()
+    std::fs::rename(&staged, &exe).map_err(|e| format!("couldn't install the update: {e}"))?;
+    restart_into(&exe)
 }
 
 /// Removes the previous exe that `apply_and_restart` moved aside on Windows.
 pub fn cleanup_after_update() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = exe_path() {
         let _ = std::fs::remove_file(exe.with_extension("old"));
     }
 }
 
-/// Starts the (new) binary and exits this one.
-pub fn restart() -> ! {
+/// Starts `exe` (the new binary) and exits this one. If it can't be started, this copy
+/// keeps running and reports why, instead of quitting with nothing to take its place.
+fn restart_into(exe: &std::path::Path) -> Result<(), String> {
+    // The new copy waits for this one to let go of the UDP port and the instance lock.
+    std::process::Command::new(exe).arg("--after-update").spawn().map_err(|e| format!("installed, but couldn't restart ({e}); quit and open the app again"))?;
     crate::pc_capture::recover_stale_mute(&crate::settings::config_dir());
-    if let Ok(exe) = std::env::current_exe() {
-        // The new copy waits for this one to let go of the UDP port and the instance lock.
-        let _ = std::process::Command::new(exe).arg("--after-update").spawn();
-    }
     std::process::exit(0);
 }
 
@@ -209,6 +226,12 @@ mod tests {
         ];
         assert!(signature_ok(b"hello", &sig));
         assert!(!signature_ok(b"hellp", &sig));
+    }
+
+    #[test]
+    fn deleted_suffix_is_dropped() {
+        assert_eq!(strip_deleted("/opt/hb/hb-desktop (deleted)".into()), std::path::PathBuf::from("/opt/hb/hb-desktop"));
+        assert_eq!(strip_deleted("/opt/hb/hb-desktop".into()), std::path::PathBuf::from("/opt/hb/hb-desktop"));
     }
 
     #[test]
