@@ -1401,6 +1401,15 @@ impl App {
             }
         });
 
+        section(ui, "Phone media", |ui| {
+            toggle_row(
+                ui,
+                &mut s.media_keys,
+                "Keyboard media keys control the phone",
+                "Play/pause, next and previous keys (and the desktop's media controls) work the phone's player while it plays.",
+            );
+        });
+
         section(ui, "PC sound to phones", |ui| {
             toggle_row(
                 ui,

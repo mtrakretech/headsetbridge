@@ -77,6 +77,8 @@ pub struct Settings {
     pub sound_per_phone: HashMap<String, crate::dsp::SoundSettings>,
     /// Warn on the PC when a phone's battery drops to this percent (0 = off).
     pub low_battery_warn: u8,
+    /// The keyboard's media keys control the phone's player (Linux: shown as a media player).
+    pub media_keys: bool,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -126,6 +128,7 @@ impl Default for Settings {
             history_days: 7,
             sound_per_phone: HashMap::new(),
             low_battery_warn: 15,
+            media_keys: true,
         }
     }
 }

@@ -22,6 +22,16 @@ async fn main() {
     });
     let cfg = AudioConfig::for_mode(LatencyMode::Balanced);
     sup.start_stream(cfg);
+    // A track on "the phone's player", so the PC's media controls have something to show.
+    sup.send_sticky(hb_core::proto::ControlMsg::NowPlaying { app: "Music".into(), title: "Test tone".into(), artist: "Fake phone".into(), playing: true });
+    // Print what the PC asks of the phone (media keys, clear, reply, find).
+    if let Some(mut inbox) = sup.take_inbox() {
+        tokio::spawn(async move {
+            while let Some(m) = inbox.recv().await {
+                eprintln!("from PC: {m:?}");
+            }
+        });
+    }
     let n = cfg.samples_per_frame();
     let mut tick = tokio::time::interval(Duration::from_millis(cfg.frame_ms as u64));
     let mut phase = 0.0f32;

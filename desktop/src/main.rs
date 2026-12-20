@@ -13,6 +13,8 @@ mod drift;
 mod dsp;
 mod icons;
 mod media;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod nic;
 mod notes;
 #[cfg_attr(windows, path = "win/pc_capture.rs")]
@@ -99,6 +101,12 @@ fn main() {
         single::listen(l, move || w.show());
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let h = hub.clone();
+        let st = hub.state.clone();
+        mpris::spawn(h, move || st.lock().map(|s| s.settings.media_keys).unwrap_or(false));
+    }
     let update = app::new_update_state();
     app::start_update_timer(update.clone(), win.clone(), hub.clone());
     let tray_ok = Arc::new(AtomicBool::new(false));

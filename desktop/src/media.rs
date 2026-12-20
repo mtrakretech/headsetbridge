@@ -141,7 +141,7 @@ impl Mpris {
             .unwrap_or_default();
         names
             .into_iter()
-            .filter(|n| n.starts_with(MPRIS_PREFIX))
+            .filter(|n| n.starts_with(MPRIS_PREFIX) && !n.starts_with(crate::mpris::BUS_NAME))
             .filter_map(|bus| {
                 let status = c
                     .call_method(
