@@ -28,11 +28,37 @@ async fn main() {
         sup.send_sticky(hb_core::proto::ControlMsg::Clipboard { text: "copied on the fake phone".into() });
     }
     // Print what the PC asks of the phone (media keys, clear, reply, find).
+    // Files from the PC are saved in $TMP/hb-fake-phone/received.
     if let Some(mut inbox) = sup.take_inbox() {
+        let mut files = hb_core::files::Incoming::new(dir.join("received"));
         tokio::spawn(async move {
             while let Some(m) = inbox.recv().await {
-                eprintln!("from PC: {m:?}");
+                if let Some(e) = files.handle(&m) {
+                    eprintln!("file: {e:?}");
+                } else if !matches!(m, hb_core::proto::ControlMsg::FileChunk { .. }) {
+                    eprintln!("from PC: {m:?}");
+                }
             }
+        });
+    }
+    // HB_FAKE_SEND=<path>: send that file to the PC once connected.
+    if let Some(path) = std::env::var_os("HB_FAKE_SEND") {
+        let sup = sup.clone();
+        tokio::spawn(async move {
+            while !matches!(sup.state(), ConnState::Connected { .. }) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let path = std::path::PathBuf::from(path);
+            let n = tokio::task::spawn_blocking(move || {
+                hb_core::files::send_file(&path, hb_core::files::new_id(), |m| {
+                    sup.send_control(m);
+                    std::thread::sleep(Duration::from_millis(2));
+                    true
+                })
+            })
+            .await;
+            eprintln!("sent file: {n:?}");
         });
     }
     let n = cfg.samples_per_frame();

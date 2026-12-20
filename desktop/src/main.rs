@@ -13,6 +13,7 @@ mod discovery;
 mod drift;
 mod dsp;
 mod icons;
+mod knock;
 mod media;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -21,6 +22,7 @@ mod notes;
 #[cfg_attr(windows, path = "win/pc_capture.rs")]
 mod pc_capture;
 #[cfg_attr(windows, path = "win/player.rs")]
+mod pick;
 mod player;
 mod rate;
 mod receiver;
@@ -30,6 +32,7 @@ mod settings;
 mod single;
 mod text;
 mod theme;
+mod transfer;
 #[cfg_attr(windows, path = "win/tray.rs")]
 mod tray;
 mod update;
@@ -47,10 +50,11 @@ fn main() {
     let minimized = args.iter().any(|a| a == "--minimized");
     // One copy per user. After an update the new binary waits for the old one to exit.
     let wait = if args.iter().any(|a| a == "--after-update") { std::time::Duration::from_secs(10) } else { std::time::Duration::ZERO };
-    let instance = match single::claim(&single::socket_path(), wait) {
+    let knock = knock::Knock::from_args(&args);
+    let instance = match single::claim(&single::socket_path(), wait, &knock) {
         Ok(single::Claim::First(l)) => Some(l),
         Ok(single::Claim::AlreadyRunning) => {
-            eprintln!("HeadsetBridge is already running; showing its window.");
+            eprintln!("HeadsetBridge is already running; passed the request on.");
             return;
         }
         Err(e) => {
@@ -100,7 +104,11 @@ fn main() {
 
     if let Some(l) = instance {
         let w = win.clone();
-        single::listen(l, move || w.show());
+        let h = hub.clone();
+        single::listen(l, move |k| match k {
+            knock::Knock::Show => w.show(),
+            knock::Knock::Send(paths) => h.send_files_to_best_phone(paths),
+        });
     }
 
     #[cfg(target_os = "linux")]

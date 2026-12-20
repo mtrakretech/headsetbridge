@@ -393,6 +393,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.take_dropped_files(&ctx);
         let mut settings = self.hub.state.lock().unwrap().settings.clone();
         theme::set_look(&ctx, &settings.look);
         self.window_chores(&ctx, &mut settings);
@@ -647,6 +648,7 @@ impl App {
             self.phone_card(ui, *fp, view);
             ui.add_space(12.0);
         }
+        self.transfers_card(ui);
         if let Some(np) = &snap.pc_now_playing {
             self.pc_card(ui, snap, np);
             ui.add_space(12.0);
@@ -1053,6 +1055,10 @@ impl App {
                             self.send(HubCmd::FindPhone(fp, !v.finding));
                         }
                     }
+                    if v.features >= 1 && ui.add(egui::Button::new("Send files…").fill(surface_hi())).on_hover_text("Or drop files on this window").clicked()
+                    {
+                        self.pick_and_send(fp, v.name.clone());
+                    }
                     if v.playing() || v.recording {
                         let (label, fill) = if v.recording { ("● Stop recording", WARN.gamma_multiply(0.3)) } else { ("● Record", surface_hi()) };
                         if ui.add(egui::Button::new(label).fill(fill)).on_hover_text("Saves this phone's sound as a WAV file in Music/HeadsetBridge").clicked()
@@ -1074,6 +1080,85 @@ impl App {
             }
             self.sound_panel(ui, fp);
         });
+    }
+
+    /// Opens the file dialog off the UI thread and sends what was chosen to the phone.
+    fn pick_and_send(&self, fp: Fingerprint, phone: String) {
+        let cmds = self.hub.cmds.clone();
+        std::thread::spawn(move || {
+            if let Some(paths) = crate::pick::files(&format!("Send files to {phone}")) {
+                let _ = cmds.send(HubCmd::SendFiles(fp, paths));
+            }
+        });
+    }
+
+    /// Files dropped on the window go to the phone: the playing one, else the first.
+    fn take_dropped_files(&self, ctx: &egui::Context) {
+        let paths: Vec<std::path::PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if !paths.is_empty() {
+            self.hub.send_files_to_best_phone(paths);
+        }
+    }
+
+    /// File transfers in progress and recent ones.
+    fn transfers_card(&mut self, ui: &mut egui::Ui) {
+        use crate::transfer::{Status, human};
+        let list = self.hub.state.lock().unwrap().transfers.clone();
+        if list.is_empty() {
+            return;
+        }
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Files").font(crate::text::semibold(17.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Clear").clicked() {
+                        self.hub.state.lock().unwrap().transfers.retain(|t| t.status == Status::Active);
+                    }
+                    if ui.small_button("Open received").clicked() {
+                        crate::record::open_folder(&crate::transfer::inbox_dir());
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            for t in list.iter().take(8) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(if t.incoming { "↓" } else { "↑" }).color(accent2()));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&t.name).strong());
+                        let dir = if t.incoming { format!("from {}", t.phone) } else { format!("to {}", t.phone) };
+                        let (text, color) = match &t.status {
+                            Status::Active => (format!("{dir} · {} of {}", human(t.done), human(t.size)), muted()),
+                            Status::Saved(_) => (format!("{dir} · {} · saved", human(t.size)), OK),
+                            Status::Sent => (format!("{dir} · {} · sent", human(t.size)), OK),
+                            Status::Failed(r) => (format!("{dir} · {r}"), WARN),
+                        };
+                        ui.label(RichText::new(text).color(color).small());
+                        if t.status == Status::Active && t.size > 0 {
+                            ui.add(egui::ProgressBar::new(t.done as f32 / t.size as f32).desired_height(4.0));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &t.status {
+                        Status::Active => {
+                            if ui.small_button("Cancel").clicked() {
+                                self.send(HubCmd::CancelTransfer(t.id));
+                            }
+                        }
+                        Status::Saved(path) => {
+                            if ui.small_button("Show").clicked()
+                                && let Some(d) = path.parent()
+                            {
+                                crate::record::open_folder(d);
+                            }
+                        }
+                        _ => {}
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        });
+        ui.add_space(12.0);
     }
 
     /// Per-phone equalizer, normalizer and output device.
@@ -1428,6 +1513,7 @@ impl App {
         });
 
         section(ui, "Extras", |ui| {
+            toggle_row(ui, &mut s.accept_files, "Accept files from phones", "Files shared to HeadsetBridge on the phone are saved in Downloads/HeadsetBridge.");
             toggle_row(
                 ui,
                 &mut s.clipboard_sync,

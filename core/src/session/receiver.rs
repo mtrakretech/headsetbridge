@@ -40,6 +40,11 @@ pub enum ReceiverEvent {
         fp: Fingerprint,
     },
     /// A paired phone connected (whether or not it streams). `conn` matches `PhoneOffline`.
+    /// A file transfer message from the phone (see `files`).
+    File {
+        fp: Fingerprint,
+        msg: ControlMsg,
+    },
     /// The phone copied text (clipboard sync).
     Clipboard {
         fp: Fingerprint,
@@ -164,6 +169,23 @@ struct Outlet {
     conn: quinn::Connection,
 }
 
+/// Sends control messages to a connected phone; cheap to clone.
+#[derive(Clone)]
+pub struct ControlHandle(Arc<Inner>);
+
+impl ControlHandle {
+    /// Queues `m` for `fp`; false if the phone has no live connection that understands it.
+    pub fn send_to(&self, fp: Fingerprint, m: ControlMsg) -> bool {
+        let mut sent = false;
+        for o in self.0.outbox.lock().unwrap().values() {
+            if o.fp == fp && o.features >= m.needs() {
+                sent |= o.ctrl.send(m.clone()).is_ok();
+            }
+        }
+        sent
+    }
+}
+
 pub struct ReceiverServer {
     endpoint: quinn::Endpoint,
     inner: Arc<Inner>,
@@ -230,6 +252,11 @@ impl ReceiverServer {
                 let _ = o.ctrl.send(m.clone());
             }
         }
+    }
+
+    /// A handle that sends control messages to phones from another task (file transfers).
+    pub fn control_handle(&self) -> ControlHandle {
+        ControlHandle(self.inner.clone())
     }
 
     /// Sends a control message to every connection of one phone.
@@ -358,6 +385,9 @@ async fn handle(inner: Arc<Inner>, incoming: quinn::Incoming) {
                 }
                 Some(ControlMsg::Notify { id, app, title, text, call }) => {
                     let _ = inner.events.send(ReceiverEvent::Notify { fp, id, app, title, text, call }).await;
+                }
+                Some(m @ (ControlMsg::FileOffer { .. } | ControlMsg::FileChunk { .. } | ControlMsg::FileDone { .. } | ControlMsg::FileCancel { .. })) => {
+                    let _ = inner.events.send(ReceiverEvent::File { fp, msg: m }).await;
                 }
                 Some(ControlMsg::Clipboard { text }) => {
                     let _ = inner.events.send(ReceiverEvent::Clipboard { fp, text }).await;

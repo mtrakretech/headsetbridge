@@ -2,7 +2,7 @@
 mod receiver;
 mod sender;
 
-pub use receiver::{ReceiverEvent, ReceiverServer};
+pub use receiver::{ControlHandle, ReceiverEvent, ReceiverServer};
 pub use sender::{ConnState, PendingSession, SenderSession, SenderStats, SenderSupervisor, SessionError};
 
 /// QUIC application close codes.

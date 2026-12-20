@@ -81,6 +81,8 @@ pub struct Settings {
     pub media_keys: bool,
     /// Copy on one device, paste on the other (text). Off unless turned on.
     pub clipboard_sync: bool,
+    /// Phones may send files to this PC (saved in Downloads/HeadsetBridge).
+    pub accept_files: bool,
 }
 
 /// Window size and position in screen points (not affected by the interface size).
@@ -132,6 +134,7 @@ impl Default for Settings {
             low_battery_warn: 15,
             media_keys: true,
             clipboard_sync: false,
+            accept_files: true,
         }
     }
 }

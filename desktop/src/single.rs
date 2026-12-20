@@ -2,7 +2,7 @@
 //! running copy to show its window and exits, instead of failing on the busy UDP port and
 //! adding a second tray icon.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ pub enum Claim {
 
 /// Becomes the running copy, or wakes the one that is. With `wait`, keeps trying that long
 /// for the other copy to exit (a restart after an update).
-pub fn claim(path: &Path, wait: Duration) -> std::io::Result<Claim> {
+pub fn claim(path: &Path, wait: Duration, knock: &crate::knock::Knock) -> std::io::Result<Claim> {
     let deadline = Instant::now() + wait;
     loop {
         match UnixListener::bind(path) {
@@ -41,7 +41,7 @@ pub fn claim(path: &Path, wait: Duration) -> std::io::Result<Claim> {
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
-                let _ = s.write_all(b"show\n");
+                let _ = s.write_all(&knock.encode());
                 return Ok(Claim::AlreadyRunning);
             }
             // Nobody listens: a copy that crashed left its socket behind.
@@ -53,15 +53,14 @@ pub fn claim(path: &Path, wait: Duration) -> std::io::Result<Claim> {
 }
 
 /// Calls `show` whenever another launch knocks.
-pub fn listen(l: UnixListener, show: impl Fn() + Send + 'static) {
+pub fn listen(l: UnixListener, on: impl Fn(crate::knock::Knock) + Send + 'static) {
     std::thread::Builder::new()
         .name("single-instance".into())
         .spawn(move || {
             for mut s in l.incoming().flatten() {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
-                let mut buf = [0u8; 8];
-                if s.read(&mut buf).is_ok_and(|n| buf[..n].starts_with(b"show")) {
-                    show();
+                if let Some(k) = crate::knock::read(&mut s) {
+                    on(k);
                 }
             }
         })
@@ -78,13 +77,13 @@ mod tests {
     fn second_launch_wakes_the_first() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hb.sock");
-        let Claim::First(l) = claim(&path, Duration::ZERO).unwrap() else { panic!("first claim") };
+        let Claim::First(l) = claim(&path, Duration::ZERO, &crate::knock::Knock::Show).unwrap() else { panic!("first claim") };
         let shown = Arc::new(AtomicUsize::new(0));
         let s = shown.clone();
-        listen(l, move || {
+        listen(l, move |_| {
             s.fetch_add(1, Ordering::SeqCst);
         });
-        assert!(matches!(claim(&path, Duration::ZERO).unwrap(), Claim::AlreadyRunning));
+        assert!(matches!(claim(&path, Duration::ZERO, &crate::knock::Knock::Show).unwrap(), Claim::AlreadyRunning));
         let t = Instant::now();
         while shown.load(Ordering::SeqCst) == 0 && t.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
@@ -97,18 +96,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hb.sock");
         drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody listens
-        assert!(matches!(claim(&path, Duration::ZERO).unwrap(), Claim::First(_)));
+        assert!(matches!(claim(&path, Duration::ZERO, &crate::knock::Knock::Show).unwrap(), Claim::First(_)));
     }
 
     #[test]
     fn waits_for_the_old_copy_to_exit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hb.sock");
-        let Claim::First(old) = claim(&path, Duration::ZERO).unwrap() else { panic!() };
+        let Claim::First(old) = claim(&path, Duration::ZERO, &crate::knock::Knock::Show).unwrap() else { panic!() };
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(old);
         });
-        assert!(matches!(claim(&path, Duration::from_secs(3)).unwrap(), Claim::First(_)));
+        assert!(matches!(claim(&path, Duration::from_secs(3), &crate::knock::Knock::Show).unwrap(), Claim::First(_)));
     }
 }

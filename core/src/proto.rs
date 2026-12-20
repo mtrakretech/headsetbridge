@@ -197,6 +197,25 @@ pub enum ControlMsg {
     Clipboard {
         text: String,
     },
+    /// Either way: a file is coming (see `files`).
+    FileOffer {
+        id: u64,
+        name: String,
+        size: u64,
+    },
+    /// The next piece of file `id`, in order.
+    FileChunk {
+        id: u64,
+        data: Vec<u8>,
+    },
+    /// All of file `id` was sent.
+    FileDone {
+        id: u64,
+    },
+    /// File `id` is abandoned (by either side).
+    FileCancel {
+        id: u64,
+    },
 }
 
 impl ControlMsg {
@@ -207,7 +226,11 @@ impl ControlMsg {
             | ControlMsg::ReplyNotify { .. }
             | ControlMsg::NotifyActions { .. }
             | ControlMsg::FindPhone { .. }
-            | ControlMsg::Clipboard { .. } => 1,
+            | ControlMsg::Clipboard { .. }
+            | ControlMsg::FileOffer { .. }
+            | ControlMsg::FileChunk { .. }
+            | ControlMsg::FileDone { .. }
+            | ControlMsg::FileCancel { .. } => 1,
             _ => 0,
         }
     }

@@ -134,6 +134,8 @@ pub struct HubState {
     pub seen_apps: std::collections::BTreeSet<String>,
     /// An incoming call ringing in the headset: (phone, caller).
     pub ringing: Option<(Fingerprint, String)>,
+    /// File transfers with phones, newest first.
+    pub transfers: Vec<crate::transfer::Transfer>,
 }
 
 // Commands are rare (user clicks), so the large Settings variant costs nothing that matters.
@@ -166,6 +168,10 @@ pub enum HubCmd {
     FindPhone(Fingerprint, bool),
     /// Forget the saved notification history.
     ClearHistory,
+    /// Send these files to a phone.
+    SendFiles(Fingerprint, Vec<std::path::PathBuf>),
+    /// Stop a file transfer in progress.
+    CancelTransfer(u64),
     /// Start or stop recording a phone's sound to a WAV file.
     Record(Fingerprint, bool),
     /// From the clipboard thread: the PC copied text; send it to the phones.
@@ -202,6 +208,20 @@ pub struct Hub {
 }
 
 impl Hub {
+    /// Sends files to the phone that is playing, else the first connected one that can take
+    /// files. Does nothing when no phone can.
+    pub fn send_files_to_best_phone(&self, paths: Vec<std::path::PathBuf>) {
+        let target = {
+            let st = self.state.lock().unwrap();
+            let mut able: Vec<_> = st.phones.iter().filter(|(_, v)| v.online && v.features >= 1).collect();
+            able.sort_by_key(|(_, v)| (!v.playing(), v.name.clone()));
+            able.first().map(|(fp, _)| **fp)
+        };
+        if let Some(fp) = target {
+            let _ = self.cmds.send(HubCmd::SendFiles(fp, paths));
+        }
+    }
+
     /// Starts the server on the current tokio runtime. `repaint` is called on every change.
     pub fn start(settings: Settings, auto_approve: bool, repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
         let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name_for(&settings), ..Default::default() }));
@@ -273,6 +293,8 @@ async fn run(
         Err(e) => return fail(&state, &repaint, format!("cannot listen on UDP {}: {e}", settings.port)),
     };
     let mut events = server.take_events().expect("events");
+    let ctl = server.control_handle();
+    let mut incoming: HashMap<Fingerprint, hb_core::files::Incoming> = HashMap::new();
     let fp_hex = id_fp_hex;
     let port = server.local_port();
     let mut advertiser = None;
@@ -411,6 +433,13 @@ async fn run(
                             continue;
                         }
                         share.set(fp, false, &server, &dg_tx, &settings, &dir);
+                        if let Some(mut inc) = incoming.remove(&fp) {
+                            for e in inc.abort_all() {
+                                if let hb_core::files::Event::Failed { id, reason, .. } = e {
+                                    crate::transfer::update(&state, id, |t| t.status = crate::transfer::Status::Failed(reason));
+                                }
+                            }
+                        }
                         if let Some(p) = pipelines.remove(&fp) {
                             p.stop.store(true, Ordering::Relaxed);
                         }
@@ -476,6 +505,46 @@ async fn run(
                         let mut st = state.lock().unwrap();
                         let can_reply = st.notes.list().iter().any(|n| n.fp == fp && n.id == id && n.can_reply);
                         st.notes.push(Note { fp, phone, id, app, title, text, call, at: Instant::now(), can_reply });
+                    }
+                    ReceiverEvent::File { fp, msg } => {
+                        if !settings.accept_files {
+                            if let ControlMsg::FileOffer { id, .. } = msg {
+                                server.send_to(fp, ControlMsg::FileCancel { id });
+                            }
+                            continue;
+                        }
+                        let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
+                        let inc = incoming.entry(fp).or_insert_with(|| hb_core::files::Incoming::new(crate::transfer::inbox_dir()));
+                        use crate::transfer::{Status, Transfer};
+                        use hb_core::files::Event as F;
+                        match inc.handle(&msg) {
+                            Some(F::Started { id, name, size }) => {
+                                crate::transfer::upsert(&state, Transfer { id, phone, name, size, done: 0, incoming: true, status: Status::Active })
+                            }
+                            Some(F::Progress { id, received, .. }) => crate::transfer::update(&state, id, |t| t.done = received),
+                            Some(F::Saved { id, path }) => {
+                                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                crate::transfer::update(&state, id, |t| {
+                                    t.done = t.size;
+                                    t.status = Status::Saved(path.clone());
+                                });
+                                alerts.send(Alert::Show {
+                                    key: format!("file:{id}"),
+                                    title: format!("{name} from {phone}"),
+                                    body: format!("Saved in {}", crate::transfer::inbox_dir().display()),
+                                    urgent: false,
+                                });
+                            }
+                            Some(F::Failed { id, name, reason }) => {
+                                if state.lock().unwrap().transfers.iter().any(|t| t.id == id) {
+                                    crate::transfer::update(&state, id, |t| t.status = Status::Failed(reason));
+                                } else {
+                                    crate::transfer::upsert(&state, Transfer { id, phone, name, size: 0, done: 0, incoming: true, status: Status::Failed(reason) });
+                                }
+                            }
+                            None => {}
+                        }
+                        repaint();
                     }
                     ReceiverEvent::Clipboard { text, .. } => {
                         if settings.clipboard_sync {
@@ -673,6 +742,26 @@ async fn run(
                         server.send_to(fp, ControlMsg::FindPhone { on });
                         if let Some(v) = state.lock().unwrap().phones.get_mut(&fp) {
                             v.finding = on;
+                        }
+                    }
+                    HubCmd::SendFiles(fp, paths) => {
+                        let phone = state.lock().unwrap().phones.get(&fp).map(|v| v.name.clone()).unwrap_or_default();
+                        crate::transfer::spawn_send(ctl.clone(), state.clone(), fp, phone, paths, repaint.clone());
+                    }
+                    HubCmd::CancelTransfer(id) => {
+                        let mut fp_of = None;
+                        crate::transfer::update(&state, id, |t| {
+                            if t.status == crate::transfer::Status::Active {
+                                t.status = crate::transfer::Status::Failed("cancelled".into());
+                            }
+                        });
+                        for (fp, inc) in incoming.iter_mut() {
+                            if inc.handle(&ControlMsg::FileCancel { id }).is_some() {
+                                fp_of = Some(*fp);
+                            }
+                        }
+                        if let Some(fp) = fp_of {
+                            server.send_to(fp, ControlMsg::FileCancel { id });
                         }
                     }
                     HubCmd::Record(fp, on) => {
