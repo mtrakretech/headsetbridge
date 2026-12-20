@@ -28,6 +28,7 @@ enum Page {
     Alerts,
     Appearance,
     Settings,
+    Clipboard,
     About,
 }
 
@@ -59,6 +60,11 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     /// The developer's photo on the About page.
     developer: Option<egui::TextureHandle>,
+    clip_page: crate::clippage::ClipPage,
+    /// Icon version and size the sidebar logo was drawn for.
+    logo_for: (u64, u32),
+    icon_preview: Option<(u64, egui::TextureHandle)>,
+    icon_msg: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Alerts page shows History instead of new alerts.
     alerts_history: bool,
     /// Output devices for "Play on", refreshed now and then.
@@ -222,6 +228,7 @@ impl App {
             Some("appearance") => Page::Appearance,
             Some("settings") => Page::Settings,
             Some("about") => Page::About,
+            Some("clipboard") => Page::Clipboard,
             _ => Page::Home,
         };
         #[cfg(debug_assertions)]
@@ -272,6 +279,10 @@ impl App {
             name_edit: None,
             logo: None,
             developer: None,
+            clip_page: Default::default(),
+            logo_for: (0, 0),
+            icon_preview: None,
+            icon_msg: Default::default(),
             alerts_history: false,
             outputs: crate::player::outputs(),
             history_query: String::new(),
@@ -526,6 +537,24 @@ impl eframe::App for App {
                 Page::Appearance => self.appearance_page(ui, settings.clone()),
                 Page::Settings => self.settings_page(ui, &snap, settings.clone()),
                 Page::About => self.about_page(ui),
+                Page::Clipboard => {
+                    let clips = self.hub.state.lock().unwrap().clips.clone();
+                    let tx = self.hub.cmds.clone();
+                    let mut s2 = settings.clone();
+                    let tx2 = tx.clone();
+                    self.clip_page.show(
+                        ui,
+                        &clips,
+                        settings.clipboard_sync,
+                        |c| {
+                            let _ = tx.send(c);
+                        },
+                        || {
+                            s2.clipboard_sync = true;
+                            let _ = tx2.send(HubCmd::Settings(s2.clone()));
+                        },
+                    );
+                }
             });
         });
 
@@ -587,8 +616,13 @@ struct Snapshot {
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            let px = (36.0 * ui.ctx().pixels_per_point()).round() as u32;
+            let size = crate::appicon::prefs().size.clamp(20.0, 56.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            let px = (size * ui.ctx().pixels_per_point()).round() as u32;
+            if self.logo_for != (crate::appicon::version(), px) {
+                self.logo = None;
+                self.logo_for = (crate::appicon::version(), px);
+            }
             let logo = self.logo.get_or_insert_with(|| {
                 let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &theme::icon_rgba(px));
                 ui.ctx().load_texture("app-logo", img, egui::TextureOptions::LINEAR)
@@ -603,6 +637,7 @@ impl App {
             (Page::Phones, Icon::Phone, "Phones"),
             (Page::Alerts, Icon::Bell, alerts.as_str()),
             (Page::Appearance, Icon::Palette, "Appearance"),
+            (Page::Clipboard, Icon::Clipboard, "Clipboard"),
             (Page::Settings, Icon::Gear, "Settings"),
             (Page::About, Icon::Info, "About"),
         ] {
@@ -1508,6 +1543,7 @@ impl App {
         ui.label(RichText::new("Appearance").font(crate::text::semibold(26.0)));
         ui.label(RichText::new("Pick a theme, then make it yours. Changes apply instantly.").color(muted()));
         ui.add_space(14.0);
+        self.icon_section(ui);
 
         section(ui, "Text and size", |ui| {
             ui.label(RichText::new("Font").strong());
@@ -1851,6 +1887,92 @@ impl App {
         if format!("{s:?}") != before {
             self.send(HubCmd::Settings(s));
         }
+    }
+}
+
+impl App {
+    /// Appearance → App icon: own PNG or SVG, size, colour, preview, apply.
+    fn icon_section(&mut self, ui: &mut egui::Ui) {
+        let ver = crate::appicon::version();
+        if self.icon_preview.as_ref().is_none_or(|(v, _)| *v != ver) {
+            let px = crate::appicon::rgba(128);
+            let t = ui.ctx().load_texture("icon-preview", egui::ColorImage::from_rgba_unmultiplied([128, 128], &px), egui::TextureOptions::LINEAR);
+            self.icon_preview = Some((ver, t));
+        }
+        let tex = self.icon_preview.as_ref().map(|(_, t)| t.clone());
+        let msg = self.icon_msg.clone();
+        section(ui, "App icon", |ui| {
+            let mut p = crate::appicon::prefs();
+            let before = p.clone();
+            ui.horizontal(|ui| {
+                if let Some(t) = &tex {
+                    egui::Frame::new().fill(crate::theme::surface_hi()).corner_radius(14.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(72.0)));
+                    });
+                    ui.add_space(10.0);
+                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(p.size)));
+                    ui.label(RichText::new("HeadsetBridge").size(16.0).strong());
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Choose PNG or SVG…").clicked() {
+                    let (ctx, msg) = (ui.ctx().clone(), msg.clone());
+                    std::thread::spawn(move || {
+                        if let Some(f) = crate::pick::files("Choose an icon (PNG or SVG)").and_then(|v| v.into_iter().next()) {
+                            *msg.lock().unwrap() = Some(match crate::appicon::set_custom(&f) {
+                                Ok(()) => "Icon set. Apply to use it everywhere.".into(),
+                                Err(e) => e,
+                            });
+                        }
+                        ctx.request_repaint();
+                    });
+                }
+                if ui.add_enabled(crate::appicon::has_custom(), egui::Button::new("Default icon")).clicked() {
+                    crate::appicon::reset_custom();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Size in the sidebar");
+                ui.add(egui::Slider::new(&mut p.size, 20.0..=56.0).step_by(2.0).suffix(" pt"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Colour");
+                for t in crate::appicon::Tint::ALL {
+                    if ui.selectable_label(p.tint == t, t.label()).clicked() {
+                        p.tint = t;
+                    }
+                }
+            });
+            let a = accent();
+            if p.tint == crate::appicon::Tint::Accent {
+                p.accent = [a.r(), a.g(), a.b()];
+            }
+            if p != before {
+                crate::appicon::set_prefs(p);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Apply everywhere and restart").color(on_accent())).fill(accent()))
+                    .on_hover_text("Window, tray and app menu use the new icon")
+                    .clicked()
+                {
+                    #[cfg(not(windows))]
+                    if let Some(icons) = crate::autostart::icons_dir() {
+                        for size in [64, 128, 256] {
+                            let _ = crate::autostart::install_icon(&icons, size, &crate::appicon::rgba(size));
+                        }
+                    }
+                    if let Err(e) = crate::update::restart() {
+                        *msg.lock().unwrap() = Some(e);
+                    }
+                }
+            });
+            if let Some(m) = msg.lock().unwrap().clone() {
+                ui.label(RichText::new(m).small().color(muted()));
+            }
+            ui.label(RichText::new("PNG with a transparent background looks best; SVG stays sharp at every size.").small().color(muted()));
+        });
     }
 }
 

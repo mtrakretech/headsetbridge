@@ -121,6 +121,8 @@ pub struct SmsOut {
 /// State the UI reads.
 #[derive(Default)]
 pub struct HubState {
+    /// Clipboard history (text and pictures), shared with the Clipboard page.
+    pub clips: crate::cliphist::History,
     pub port: u16,
     pub pairing: Vec<PairingPrompt>,
     pub phones: HashMap<Fingerprint, PhoneView>,
@@ -196,6 +198,9 @@ pub enum HubCmd {
     Record(Fingerprint, bool),
     /// From the clipboard thread: the PC copied text; send it to the phones.
     ClipboardOut(String),
+    /// Put this on the PC clipboard (from the Clipboard page).
+    ClipboardSet(String),
+    ClipboardSetPng(Vec<u8>),
     /// A picture copied on the PC, as PNG.
     ClipboardImageOut(Vec<u8>),
     /// From the media thread: the PC player's position and track length, ms.
@@ -246,7 +251,12 @@ impl Hub {
 
     /// Starts the server on the current tokio runtime. `repaint` is called on every change.
     pub fn start(settings: Settings, auto_approve: bool, repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
-        let state = Arc::new(Mutex::new(HubState { settings: settings.clone(), pc_name: pc_name_for(&settings), ..Default::default() }));
+        let state = Arc::new(Mutex::new(HubState {
+            settings: settings.clone(),
+            pc_name: pc_name_for(&settings),
+            clips: crate::cliphist::History::load(),
+            ..Default::default()
+        }));
         let (tx, rx) = mpsc::unbounded_channel();
         let media = crate::media::spawn_watcher(state.clone(), tx.clone(), repaint.clone());
         let (st, out, out2) = (state.clone(), tx.clone(), tx.clone());
@@ -556,7 +566,9 @@ async fn run(
                                 Some(hb_core::files::Event::Saved { id, path }) => {
                                     clip_ids.remove(&id);
                                     if let Ok(png) = std::fs::read(&path) {
+                                        state.lock().unwrap().clips.add_png(&png, true);
                                         clipboard.set_png(png);
+                                        repaint();
                                     }
                                     let _ = std::fs::remove_file(&path);
                                 }
@@ -614,7 +626,9 @@ async fn run(
                     }
                     ReceiverEvent::Clipboard { text, .. } => {
                         if settings.clipboard_sync {
+                            state.lock().unwrap().clips.add_text(&text, true);
                             clipboard.set(text);
+                            repaint();
                         }
                     }
                     ReceiverEvent::NotifyActions { fp, id, can_reply } => {
@@ -858,11 +872,17 @@ async fn run(
                     }
                     HubCmd::ClipboardOut(text) => {
                         if settings.clipboard_sync {
+                            state.lock().unwrap().clips.add_text(&text, false);
                             server.broadcast(ControlMsg::Clipboard { text });
+                            repaint();
                         }
                     }
+                    HubCmd::ClipboardSet(text) => clipboard.set(text),
+                    HubCmd::ClipboardSetPng(png) => clipboard.set_png(png),
                     HubCmd::ClipboardImageOut(png) => {
                         if settings.clipboard_sync {
+                            state.lock().unwrap().clips.add_png(&png, false);
+                            repaint();
                             let fps: Vec<Fingerprint> = state.lock().unwrap().phones.iter().filter(|(_, v)| v.online && v.features >= 1).map(|(fp, _)| *fp).collect();
                             let ctl = server.control_handle();
                             std::thread::spawn(move || {

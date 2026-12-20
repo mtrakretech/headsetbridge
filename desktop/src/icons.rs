@@ -22,6 +22,7 @@ pub enum Icon {
     Call,
     Palette,
     Info,
+    Clipboard,
     // Window buttons: the Linux window draws its own title bar.
     #[cfg_attr(windows, allow(dead_code))]
     Close,
@@ -53,6 +54,7 @@ impl Icon {
             Icon::Call => svg!("phone"),
             Icon::Palette => svg!("palette"),
             Icon::Info => svg!("info"),
+            Icon::Clipboard => svg!("clipboard"),
             Icon::Close => svg!("x"),
             Icon::Minimize => svg!("minus"),
             Icon::Maximize => svg!("square"),

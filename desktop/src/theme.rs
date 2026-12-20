@@ -331,9 +331,9 @@ pub fn render_svg_rgba(svg: &str, size: u32) -> Vec<u8> {
         .collect()
 }
 
-/// App/window icon pixels at `size`.
+/// App/window icon pixels at `size`: the user's own icon if they set one.
 pub fn icon_rgba(size: u32) -> Vec<u8> {
-    render_svg_rgba(APP_ICON_SVG, size)
+    crate::appicon::rgba(size)
 }
 
 #[cfg(test)]

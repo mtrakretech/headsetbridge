@@ -4,12 +4,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod alerts;
 mod app;
+mod appicon;
 #[cfg_attr(windows, path = "win/autostart.rs")]
 mod autostart;
 mod backup;
 #[cfg(not(windows))]
 mod chrome;
 mod clipboard;
+mod cliphist;
+mod clippage;
 mod discovery;
 mod drift;
 mod dsp;
@@ -93,7 +96,8 @@ fn main() {
     );
     // App-menu launcher pointing at this binary, so HeadsetBridge shows up in Activities.
     // Development builds never take over the user's launcher or autostart entry.
-    let claim_entries = !cfg!(debug_assertions) || std::env::var_os("HB_DEV_OWN_LAUNCHER").is_some();
+    let claim_entries = std::env::var_os("HB_DEV_OWN_LAUNCHER").is_some()
+        || (!cfg!(debug_assertions) && !std::env::current_exe().is_ok_and(|e| autostart::is_build_output(&e)));
     if claim_entries && let (Some(dir), Ok(exe)) = (autostart::applications_dir(), std::env::current_exe()) {
         let _ = autostart::install_launcher(&dir, &exe);
     }

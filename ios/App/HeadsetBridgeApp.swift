@@ -20,6 +20,7 @@ struct HeadsetBridgeApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 // Back in the app while streaming: make sure the iPhone speaker is still down.
                 if model.live && model.headsetOnly { SystemVolume.silence() }
+                model.sendClipboardIfNew()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 model.startDiscovery()
@@ -349,6 +350,14 @@ struct SettingsTab: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Clipboard sync", isOn: $m.clipSync)
+                    if m.clipSync, let last = m.lastClipShown {
+                        Text("Last: \(last)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } header: { Text("Clipboard") } footer: {
+                    Text("Text and pictures copied on the PC land on this iPhone's clipboard, and what you copy here goes to the PC when you open HeadsetBridge. iOS allows this only while the app is open.")
+                }
                 Section("Sound on the PC") {
                     VStack(alignment: .leading) {
                         Text("Volume \(Int((m.volume * 100).rounded()))%")

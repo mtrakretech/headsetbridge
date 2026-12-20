@@ -33,6 +33,9 @@ pub fn is_enabled(dir: &Path) -> bool {
 }
 
 pub fn set_enabled(dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
+    if on && is_build_output(exe) {
+        return Ok(());
+    }
     let path = dir.join(FILE);
     if on {
         std::fs::create_dir_all(dir)?;
@@ -47,7 +50,7 @@ pub fn set_enabled(dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
 
 /// If "start at login" is on, points it at the running binary again (it may have moved).
 pub fn refresh(dir: &Path, exe: &Path) -> io::Result<()> {
-    if !is_enabled(dir) {
+    if !is_enabled(dir) || is_build_output(exe) {
         return Ok(());
     }
     let want = entry(exe, true);
@@ -58,7 +61,17 @@ pub fn refresh(dir: &Path, exe: &Path) -> io::Result<()> {
 }
 
 /// Keeps an app-menu launcher pointing at the running binary (rewritten if it moved).
+/// A binary inside a Cargo `target/` folder: a development copy that must never own the
+/// user's app-menu or autostart entry.
+pub fn is_build_output(exe: &Path) -> bool {
+    let c: Vec<_> = exe.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+    c.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release" || w[1].contains('-')))
+}
+
 pub fn install_launcher(dir: &Path, exe: &Path) -> io::Result<()> {
+    if is_build_output(exe) {
+        return Ok(());
+    }
     let _ = std::fs::remove_file(dir.join(FILE));
     let path = dir.join(LAUNCHER);
     let want = entry(exe, false);
@@ -95,6 +108,16 @@ pub fn install_icon(icons: &Path, size: u32, rgba: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_outputs_never_own_entries() {
+        assert!(is_build_output(Path::new("/p/target/debug/hb-desktop")));
+        assert!(is_build_output(Path::new("/p/target/x86_64-pc-windows-gnu/release/hb-desktop.exe")));
+        assert!(!is_build_output(Path::new("/home/u/.local/bin/hb-desktop")));
+        let dir = tempfile::tempdir().unwrap();
+        install_launcher(dir.path(), Path::new("/p/target/debug/hb-desktop")).unwrap();
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+    }
 
     #[test]
     fn autostart_file_roundtrip() {

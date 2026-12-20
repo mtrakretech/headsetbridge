@@ -37,6 +37,9 @@ pub fn is_enabled(_dir: &Path) -> bool {
 }
 
 pub fn set_enabled(_dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
+    if is_build_output(exe) {
+        return Ok(());
+    }
     let k = run_key(true)?;
     if on {
         k.set_value(VALUE, &command(exe))
@@ -50,7 +53,7 @@ pub fn set_enabled(_dir: &Path, exe: &Path, on: bool) -> io::Result<()> {
 
 /// If "start at login" is on, points it at the running exe again (it may have moved).
 pub fn refresh(dir: &Path, exe: &Path) -> io::Result<()> {
-    if !is_enabled(dir) {
+    if !is_enabled(dir) || is_build_output(exe) {
         return Ok(());
     }
     let want = command(exe);
@@ -66,4 +69,11 @@ pub fn install_launcher(_dir: &Path, _exe: &Path) -> io::Result<()> {
 
 pub fn install_icon(_icons: &Path, _size: u32, _rgba: &[u8]) -> io::Result<()> {
     Ok(())
+}
+
+/// A binary inside a Cargo `target\` folder: a development copy that must never own the
+/// user's start-with-Windows entry.
+pub fn is_build_output(exe: &Path) -> bool {
+    let c: Vec<_> = exe.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+    c.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release" || w[1].contains('-')))
 }

@@ -66,6 +66,46 @@ final class Model: NSObject, ObservableObject {
     private var lastState: ConnState = .idle
 
     private(set) var sender: HbSender?
+    /// Clipboard sync with the PC (text and pictures), while the app is open.
+    @Published var clipSync: Bool = UserDefaults.standard.bool(forKey: "clipSync") { didSet { UserDefaults.standard.set(clipSync, forKey: "clipSync") } }
+    /// The last clipboard text or picture size seen, so nothing is sent back and forth.
+    var lastClip: String?
+    @Published var lastClipShown: String?
+
+    /// Sends the iPhone clipboard to the PC if it changed (called when the app comes to the front).
+    func sendClipboardIfNew() {
+        guard clipSync, let sender else { return }
+        let pb = UIPasteboard.general
+        if pb.hasStrings, let t = pb.string, !t.isEmpty, t != lastClip {
+            lastClip = t
+            lastClipShown = t
+            sender.clipboard(text: t)
+        } else if !pb.hasStrings, pb.hasImages, let img = pb.image, let png = img.pngData() {
+            let key = "img:\(png.count)"
+            guard key != lastClip else { return }
+            lastClip = key
+            lastClipShown = "Picture"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).png")
+            if (try? png.write(to: url)) != nil {
+                _ = sender.sendFile(path: url.path, name: "hb-clip-\(Int(Date().timeIntervalSince1970 * 1000)).png", deleteAfter: true)
+            }
+        }
+    }
+
+    func clipboardFromPc(_ text: String) {
+        guard clipSync else { return }
+        lastClip = text
+        lastClipShown = text
+        UIPasteboard.general.string = text
+    }
+
+    func clipboardImageFromPc(_ path: String) {
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        guard clipSync, let img = UIImage(contentsOfFile: path) else { return }
+        if let png = img.pngData() { lastClip = "img:\(png.count)" }
+        lastClipShown = "Picture"
+        UIPasteboard.general.image = img
+    }
     private var browser: NetServiceBrowser?
     private var resolving: [NetService] = []
     private var timer: Timer?
@@ -374,15 +414,20 @@ private final class Listener: HbListener, @unchecked Sendable {
     // iOS gives apps no access to other apps' notifications, so there is nothing to clear or answer.
     func onDismissNotify(id: String) {}
     func onReplyNotify(id: String, text: String) {}
-    // While streaming only the broadcast extension runs, and it can't use the pasteboard.
-    func onClipboard(text: String) {}
+    // Works while the app is open (iOS allows the pasteboard only then).
+    func onClipboard(text: String) { Task { @MainActor in model?.clipboardFromPc(text) } }
     // iOS doesn't let apps send SMS without the user tapping Send.
     func onSendSms(id: UInt64, to: String, text: String) {
         Task { @MainActor in model?.sender?.smsResult(id: id, error: "iPhone can't send texts for the PC") }
     }
     // Files need the app in front; the broadcast extension can't save them. Not offered on iOS yet.
     func onFileEvent(id: UInt64, outgoing: Bool, name: String, done: UInt64, size: UInt64, savedPath: String?, error: String?) {
-        if let p = savedPath { try? FileManager.default.removeItem(atPath: p) }
+        guard let p = savedPath else { return }
+        if !outgoing && name.hasPrefix("hb-clip-") {
+            Task { @MainActor in model?.clipboardImageFromPc(p) }
+        } else {
+            try? FileManager.default.removeItem(atPath: p)
+        }
     }
     /// "Find my phone": a time-sensitive alert with sound (iOS doesn't let apps ring through silent mode).
     func onFindPhone(on: Bool) {
